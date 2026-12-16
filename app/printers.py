@@ -199,7 +199,9 @@ def sumatra_settings_string(job, resolved_orientation):
     parts.append(resolved_orientation)
     parts.append(DUPLEX_TO_SUMATRA[job.duplex])
     if job.copies > 1:
-        parts.append(f"copies={job.copies}")
+        # SumatraPDF не понимает copies=N; число копий задаётся как "Nx"
+        parts.append(f"{job.copies}x")
+        parts.append("collate")
     if job.color == "mono":
         parts.append("monochrome")
     elif job.color == "color":

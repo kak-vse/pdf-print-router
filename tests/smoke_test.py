@@ -126,6 +126,16 @@ assert "disable-auto-rotation" in _settings
 assert "portrait" in _settings
 print("[ok] настройки Sumatra (disable-auto-rotation)")
 
+# --- копии: Sumatra понимает "Nx", а не "copies=N" ---
+_cj = PrintJob(name="t", pages=[0], printer="P", copies=3)
+_cs = sumatra_settings_string(_cj, "portrait")
+assert "3x" in _cs and "copies" not in _cs, _cs
+assert "collate" in _cs
+_c1 = sumatra_settings_string(PrintJob(name="t", pages=[0], printer="P",
+                                       copies=1), "portrait")
+assert "1x" not in _c1
+print("[ok] копии в настройках Sumatra (3x + collate)")
+
 # --- автоцентрирование выключено: контент прижат к углу с полем ---
 from app.jobs import _scaled_transform  # noqa: E402
 page = PdfWriter().add_blank_page(width=100, height=100)
@@ -175,6 +185,17 @@ print(f"[ok] превью размещения рендерится ({pm.width()
 win.jobs_table.selectRow(0)
 assert win.ed_name.text() == win.jobs[0].name
 print("[ok] редактор подгружает выбранное задание")
+
+# мультивыбор заданий для «Печать выбранного»: строки 0 и 2
+from PySide6.QtCore import QItemSelectionModel  # noqa: E402
+win.jobs_table.clearSelection()
+_sm = win.jobs_table.selectionModel()
+for _r in (0, 2):
+    _sm.select(win.jobs_table.model().index(_r, 0),
+               QItemSelectionModel.Select | QItemSelectionModel.Rows)
+_sel = win.selected_jobs()
+assert _sel == [win.jobs[0], win.jobs[2]], [j.name for j in _sel]
+print("[ok] мультивыбор заданий: selected_jobs() = строки 0 и 2")
 
 # удаление
 win.jobs_table.selectRow(len(win.jobs) - 1)

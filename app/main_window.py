@@ -1271,10 +1271,13 @@ class MainWindow(QMainWindow):
     def print_all(self):
         self._run_print(list(self.jobs))
 
+    def selected_jobs(self):
+        """Выбранные в таблице задания (может быть несколько строк)."""
+        rows = sorted({i.row() for i in self.jobs_table.selectedIndexes()})
+        return [self.jobs[r] for r in rows if 0 <= r < len(self.jobs)]
+
     def print_selected(self):
-        row = self.jobs_table.currentRow()
-        if 0 <= row < len(self.jobs):
-            self._run_print([self.jobs[row]])
+        self._run_print(self.selected_jobs())
 
     def export_jobs(self):
         """Экспорт: PDF заданий + print_manifest.json (совместим с print_windows.py)."""
