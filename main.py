@@ -23,13 +23,7 @@ def main():
 
 def _open_initial(window, path):
     try:
-        import os
-        from app.pdf_document import PdfDocument
-        window.document = PdfDocument(path)
-        window.setWindowTitle(f"{os.path.basename(path)} — {APP_NAME}")
-        window.jobs.clear()
-        window.refresh_jobs_table()
-        window.populate_pages()
+        window.open_paths([path])
     except Exception:
         pass
 

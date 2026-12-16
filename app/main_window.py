@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout, QVBoxLayout, QTableWidget, QTableWidgetItem, QFileDialog,
     QMessageBox, QProgressDialog, QDialog, QDialogButtonBox, QHeaderView,
     QPlainTextEdit, QAbstractItemView, QToolBar, QDoubleSpinBox, QCheckBox,
-    QInputDialog, QSizePolicy,
+    QInputDialog, QSizePolicy, QTabBar,
 )
 
 from . import APP_NAME
@@ -453,6 +453,19 @@ class PrinterPapersDialog(QDialog):
         super().accept()
 
 
+class TabState:
+    """Открытый документ и связанные с ним данные (одна вкладка)."""
+
+    def __init__(self, path, document):
+        self.path = path
+        self.basename = os.path.basename(path)
+        self.document = document
+        self.jobs = []          # задания этого документа
+        self.thumbs = []        # кэш миниатюр (QPixmap)
+        self.labels = []        # кэш подписей страниц
+        self.place_idx = 0      # текущая страница в превью размещения
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -461,9 +474,12 @@ class MainWindow(QMainWindow):
         self.resize(1280, 800)
         self.settings = Settings()
         set_language(self.settings.get("language") or "ru")
-        self.document = None
-        self.jobs = []                # list[PrintJob]
+        self.document = None          # документ активной вкладки
+        self.jobs = []                # задания активной вкладки
+        self.tabs = []                # list[TabState] — открытые документы
+        self._current_tab = None
         self.printers = list_printers()
+        self.setAcceptDrops(True)     # приём перетаскиваемых PDF
         self._build_ui()
         if not self.printers:
             self.statusBar().showMessage(
@@ -519,7 +535,23 @@ class MainWindow(QMainWindow):
 
         splitter.addWidget(right)
         splitter.setSizes([430, 850])
-        self.setCentralWidget(splitter)
+
+        # вкладки открытых документов над рабочей областью
+        self.tab_bar = QTabBar()
+        self.tab_bar.setTabsClosable(True)
+        self.tab_bar.setExpanding(False)
+        self.tab_bar.setUsesScrollButtons(True)
+        self.tab_bar.setVisible(False)
+        self.tab_bar.currentChanged.connect(self._on_tab_changed)
+        self.tab_bar.tabCloseRequested.connect(self._close_tab)
+
+        central = QWidget()
+        cv = QVBoxLayout(central)
+        cv.setContentsMargins(4, 4, 4, 4)
+        cv.setSpacing(2)
+        cv.addWidget(self.tab_bar)
+        cv.addWidget(splitter, 1)
+        self.setCentralWidget(central)
 
     def _build_editor(self):
         box = QGroupBox(tr("Задание печати"))
@@ -777,46 +809,113 @@ class MainWindow(QMainWindow):
 
     def open_pdf(self):
         start_dir = self.settings.get("last_pdf_dir") or ""
-        path, _ = QFileDialog.getOpenFileName(
+        paths, _ = QFileDialog.getOpenFileNames(
             self, tr("Открыть PDF"), start_dir, tr("PDF-файлы (*.pdf)"))
-        if not path:
+        if not paths:
             return
+        self.settings.set("last_pdf_dir", os.path.dirname(paths[0]))
+        self.open_paths(paths)
+
+    def open_paths(self, paths):
+        """Открывает один или несколько PDF — каждый в своей вкладке."""
+        for path in paths:
+            self._open_one(path)
+
+    def _open_one(self, path):
+        path = os.path.abspath(path)
+        for i, tab in enumerate(self.tabs):
+            if os.path.normcase(tab.path) == os.path.normcase(path):
+                # уже открыт — просто переключаемся на его вкладку
+                self.tab_bar.setCurrentIndex(i)
+                return
         try:
-            if self.document:
-                self.document.close()
-            self.document = PdfDocument(path)
-            self.document.extra_papers = self.settings.custom_papers
+            doc = PdfDocument(path)
+            doc.extra_papers = self.settings.custom_papers
         except Exception as e:
             QMessageBox.critical(self, APP_NAME, tr("Не удалось открыть файл:\n{e}").format(e=e))
             return
-        self.settings.set("last_pdf_dir", os.path.dirname(path))
-        self._doc_basename = os.path.basename(path)
-        self.setWindowTitle(f"{self._doc_basename} — {APP_NAME}")
-        self.jobs.clear()
+        tab = TabState(path, doc)
+        self.tabs.append(tab)
+        idx = self.tab_bar.addTab(tab.basename)
+        self.tab_bar.setCurrentIndex(idx)  # вызовет _on_tab_changed
+
+    # ---------- вкладки документов ----------
+
+    def _on_tab_changed(self, index):
+        # сохранить состояние уходящей вкладки
+        if self._current_tab is not None:
+            self._current_tab.jobs = self.jobs
+            self._current_tab.place_idx = self._place_idx
+        tab = self.tabs[index] if 0 <= index < len(self.tabs) else None
+        self._current_tab = tab
+        self.tab_bar.setVisible(bool(self.tabs))
+        if tab is None:
+            self.document = None
+            self.jobs = []
+            self._place_idx = 0
+            self._doc_basename = None
+            self.setWindowTitle(APP_NAME)
+            self.page_list.clear()
+            self.refresh_jobs_table()
+            return
+        self.document = tab.document
+        self.jobs = tab.jobs
+        self._place_idx = tab.place_idx
+        self._doc_basename = tab.basename
+        self.setWindowTitle(f"{tab.basename} — {APP_NAME}")
+        if not tab.thumbs:
+            self._render_tab_thumbs(tab)
+        self._fill_page_list(tab)
         self.refresh_jobs_table()
-        self.populate_pages()
-        self._place_idx = 0
         self._update_placement_preview()
         self.statusBar().showMessage(tr("Открыт: {name} — {n} стр.").format(
-            name=os.path.basename(path), n=self.document.page_count))
+            name=tab.basename, n=tab.document.page_count))
 
-    def populate_pages(self):
-        self.page_list.clear()
-        total = self.document.page_count
-        progress = QProgressDialog(tr("Загрузка миниатюр…"), tr("Отмена"), 0, total, self)
+    def _close_tab(self, index):
+        if not (0 <= index < len(self.tabs)):
+            return
+        tab = self.tabs.pop(index)
+        self._current_tab = None  # не сохранять состояние в закрытую вкладку
+        self.tab_bar.removeTab(index)  # вызовет _on_tab_changed
+        tab.document.close()
+
+    def _render_tab_thumbs(self, tab):
+        """Рендерит миниатюры и подписи страниц вкладки (один раз, с кэшем)."""
+        doc = tab.document
+        total = doc.page_count
+        progress = QProgressDialog(tr("Загрузка миниатюр…"), tr("Отмена"),
+                                   0, total, self)
         progress.setWindowModality(Qt.WindowModal)
         for i in range(total):
             if progress.wasCanceled():
                 break
             progress.setValue(i)
-            png = self.document.thumbnail_png(i)
             pm = QPixmap()
-            pm.loadFromData(png)
-            label, _, _ = self.document.detect_paper(i)
+            pm.loadFromData(doc.thumbnail_png(i))
+            label, _, _ = doc.detect_paper(i)
+            tab.thumbs.append(pm)
+            tab.labels.append(label)
+        progress.setValue(total)
+
+    def _fill_page_list(self, tab):
+        self.page_list.clear()
+        for i, (pm, label) in enumerate(zip(tab.thumbs, tab.labels)):
             item = QListWidgetItem(QIcon(pm), f"{i + 1} · {label}")
             item.setSizeHint(QSize(180, 200))
             self.page_list.addItem(item)
-        progress.setValue(total)
+
+    # ---------- drag&drop ----------
+
+    def dragEnterEvent(self, event):
+        urls = event.mimeData().urls()
+        if any(u.toLocalFile().lower().endswith(".pdf") for u in urls):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        paths = [u.toLocalFile() for u in event.mimeData().urls()
+                 if u.toLocalFile().lower().endswith(".pdf")]
+        if paths:
+            self.open_paths(paths)
 
     def on_selection_changed(self):
         rows = sorted(i.row() for i in self.page_list.selectedIndexes())
@@ -1286,6 +1385,9 @@ class MainWindow(QMainWindow):
                 item = self.page_list.item(i)
                 label, _, _ = self.document.detect_paper(i)
                 item.setText(f"{i + 1} · {label}")
+                if (self._current_tab is not None
+                        and i < len(self._current_tab.labels)):
+                    self._current_tab.labels[i] = label
             self._update_placement_preview()
         else:
             self.lbl_scale.setText(tr("Масштаб: —"))
@@ -1294,6 +1396,9 @@ class MainWindow(QMainWindow):
             self.lbl_pagenav.setText(tr("Страница —"))
 
     def closeEvent(self, event):
-        if self.document:
-            self.document.close()
+        for tab in self.tabs:
+            tab.document.close()
+        self.tabs.clear()
+        self._current_tab = None
+        self.document = None
         super().closeEvent(event)

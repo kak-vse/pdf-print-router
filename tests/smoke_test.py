@@ -142,10 +142,8 @@ app = QApplication([])
 win = MainWindow()
 win.show()
 
-win.document = PdfDocument(TEST_PDF)
-win.jobs.clear()
-win.refresh_jobs_table()
-win.populate_pages()
+win.open_paths([TEST_PDF])
+assert win.document is not None
 assert win.page_list.count() == win.document.page_count
 print(f"[ok] миниатюр загружено: {win.page_list.count()}")
 
@@ -221,5 +219,56 @@ print("[ok] окно переключено обратно на русский")
 # язык сохранился в настройках
 assert win.settings.get("language") == "ru"
 print("[ok] язык сохраняется в настройках")
+
+# ---------- вкладки: несколько документов ----------
+import pymupdf  # noqa: E402
+
+# второй тестовый PDF (A4 + A4 альбомная)
+_pdf2 = os.path.join(tempfile.mkdtemp(), "second.pdf")
+_d = pymupdf.open()
+_p = _d.new_page(width=595, height=842)
+_p.insert_text((72, 72), "SECOND DOC A4")
+_p = _d.new_page(width=842, height=595)
+_p.insert_text((72, 72), "SECOND DOC A4 LANDSCAPE")
+_d.save(_pdf2)
+_d.close()
+
+win.open_paths([_pdf2])
+assert len(win.tabs) == 2 and win.tab_bar.count() == 2
+assert win.document.path.lower().endswith("second.pdf")
+assert win.page_list.count() == 2
+print("[ok] второй документ открыт в новой вкладке")
+
+# задания привязаны к своей вкладке
+win.ed_pages.setText("1-2")
+win.ed_name.setText("задание второй вкладки")
+win.add_job()
+assert len(win.jobs) == 1
+
+win.tab_bar.setCurrentIndex(0)
+assert win.document.path.lower().endswith("test_mixed.pdf")
+assert len(win.jobs) == jobs_before
+assert win.page_list.count() == 4
+win.tab_bar.setCurrentIndex(1)
+assert len(win.jobs) == 1 and win.jobs[0].name == "задание второй вкладки"
+print("[ok] переключение вкладок сохраняет задания и страницы")
+
+# повторное открытие того же файла — переключение, а не дубликат
+win.open_paths([_pdf2])
+assert len(win.tabs) == 2
+print("[ok] повторное открытие файла переключает вкладку")
+
+# закрытие вкладки
+win._close_tab(1)
+assert len(win.tabs) == 1 and win.tab_bar.count() == 1
+assert win.document.path.lower().endswith("test_mixed.pdf")
+print("[ok] вкладка закрыта")
+
+# закрытие последней вкладки очищает окно
+win._close_tab(0)
+assert len(win.tabs) == 0
+assert win.document is None and win.page_list.count() == 0
+assert win.windowTitle() == "PDF Print Router"
+print("[ok] последняя вкладка закрыта, окно очищено")
 
 print("ВСЕ ПРОВЕРКИ ПРОШЛИ")
