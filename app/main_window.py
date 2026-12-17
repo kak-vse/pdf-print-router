@@ -4,7 +4,7 @@ import os
 import re
 import tempfile
 
-from PySide6.QtCore import Qt, QSize, QRectF
+from PySide6.QtCore import Qt, QSize, QRectF, QItemSelectionModel
 from PySide6.QtGui import QAction, QPixmap, QIcon, QPainter, QPen, QColor
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QSplitter, QListWidget, QListWidgetItem, QLabel,
@@ -453,6 +453,65 @@ class PrinterPapersDialog(QDialog):
         super().accept()
 
 
+class ThumbnailsDialog(QDialog):
+    """Окно миниатюр: выбор произвольных страниц (Ctrl/Shift) для задания."""
+
+    def __init__(self, parent, thumbs, labels):
+        super().__init__(parent)
+        self.setWindowTitle(tr("Миниатюры страниц"))
+        self.setMinimumSize(780, 540)
+        layout = QVBoxLayout(self)
+
+        self.list = QListWidget()
+        self.list.setViewMode(QListWidget.IconMode)
+        self.list.setIconSize(QSize(170, 170))
+        self.list.setResizeMode(QListWidget.Adjust)
+        self.list.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.list.setSpacing(10)
+        for i, (pm, label) in enumerate(zip(thumbs, labels)):
+            item = QListWidgetItem(QIcon(pm), f"{i + 1} · {label}")
+            item.setSizeHint(QSize(190, 210))
+            self.list.addItem(item)
+        self.list.itemSelectionChanged.connect(self._update_count)
+        layout.addWidget(self.list, 1)
+
+        row = QHBoxLayout()
+        btn_all = QPushButton(tr("Выбрать все"))
+        btn_all.clicked.connect(self.list.selectAll)
+        btn_none = QPushButton(tr("Снять выделение"))
+        btn_none.clicked.connect(self.list.clearSelection)
+        self.lbl_count = QLabel()
+        self._update_count()
+        row.addWidget(btn_all)
+        row.addWidget(btn_none)
+        row.addStretch(1)
+        row.addWidget(self.lbl_count)
+        layout.addLayout(row)
+
+        layout.addWidget(QLabel(tr(
+            "Выделите нужные страницы: Ctrl — по одной, Shift — диапазон. "
+            "Порядок страниц в задании будет как в документе.")))
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText(tr("Создать задание"))
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _update_count(self):
+        self.lbl_count.setText(
+            tr("Выбрано страниц: {n}").format(n=len(self.selected_pages())))
+
+    def preselect(self, pages):
+        """Предвыделить страницы (0-based)."""
+        sm = self.list.selectionModel()
+        for p in pages:
+            sm.select(self.list.model().index(p, 0), QItemSelectionModel.Select)
+
+    def selected_pages(self):
+        """Выбранные страницы (0-based), в порядке документа."""
+        return sorted(i.row() for i in self.list.selectedIndexes())
+
+
 class TabState:
     """Открытый документ и связанные с ним данные (одна вкладка)."""
 
@@ -595,10 +654,16 @@ class MainWindow(QMainWindow):
             self.cb_printer.setCurrentText(dp)
         btn_props = self.btn_props = QPushButton(tr("Свойства…"))
         btn_props.setToolTip(tr(
-            "Открыть диалог свойств драйвера принтера (как в Foxit Reader): "
-            "выбранные там формат, ориентация, копии, дуплекс и цвет "
-            "подставятся в задание"))
+            "Открыть диалог свойств драйвера принтера (как в Foxit Reader). "
+            "Настройки сохраняются в самом задании — у каждого задания "
+            "они свои, даже если задания печатаются на один принтер"))
         btn_props.clicked.connect(self.open_printer_properties)
+        # DEVMODE из диалога «Свойства» — хранится в редакторе и уходит
+        # в задание при его создании/обновлении
+        self._editor_devmode = None
+        self._editor_devmode_printer = ""
+        self.cb_printer.currentTextChanged.connect(
+            self._on_editor_printer_changed)
         printer_row.addWidget(self.cb_printer, 1)
         printer_row.addWidget(btn_props)
         form.addRow(tr("Принтер:"), printer_row)
@@ -689,8 +754,14 @@ class MainWindow(QMainWindow):
         self.ed_pages.setPlaceholderText(tr("например: 1-3,7"))
         btn_from_sel = self.btn_from_sel = QPushButton(tr("← выбранные"))
         btn_from_sel.clicked.connect(self.fill_pages_from_selection)
+        btn_thumbs = self.btn_thumbs = QPushButton(tr("Миниатюры…"))
+        btn_thumbs.setToolTip(tr(
+            "Открыть окно миниатюр и сформировать задание из произвольно "
+            "выбранных страниц (Ctrl — по одной, Shift — диапазон)"))
+        btn_thumbs.clicked.connect(self.job_from_thumbnails)
         pages_row.addWidget(self.ed_pages, 1)
         pages_row.addWidget(btn_from_sel)
+        pages_row.addWidget(btn_thumbs)
         form.addRow(tr("Страницы:"), pages_row)
 
         btn_row = QHBoxLayout()
@@ -938,6 +1009,34 @@ class MainWindow(QMainWindow):
                 self.ed_name.setText(tr("{label}, стр. {ranges}").format(
                     label=label.split(' (')[0], ranges=ranges_string(rows)))
 
+    def job_from_thumbnails(self):
+        """Окно миниатюр: выбор произвольных страниц → сразу задание."""
+        if self.document is None or self._current_tab is None:
+            QMessageBox.information(self, APP_NAME, tr("Сначала откройте PDF"))
+            return
+        tab = self._current_tab
+        if not tab.thumbs:
+            self._render_tab_thumbs(tab)
+        dlg = ThumbnailsDialog(self, tab.thumbs, tab.labels)
+        try:
+            dlg.preselect(parse_page_ranges(self.ed_pages.text(),
+                                            self.document.page_count))
+        except ValueError:
+            pass
+        if dlg.exec() != QDialog.Accepted:
+            return
+        pages = dlg.selected_pages()
+        if not pages:
+            QMessageBox.warning(self, APP_NAME,
+                                tr("Выберите хотя бы одну страницу"))
+            return
+        self.ed_pages.setText(ranges_string(pages))
+        if not self.ed_name.text().strip():
+            label, _, _ = self.document.detect_paper(pages[0])
+            self.ed_name.setText(tr("{label}, стр. {ranges}").format(
+                label=label.split(' (')[0], ranges=ranges_string(pages)))
+        self.add_job()
+
     # ---------- задания ----------
 
     def _job_from_editor(self):
@@ -948,10 +1047,14 @@ class MainWindow(QMainWindow):
             raise ValueError(tr("Укажите страницы (или выделите их слева и нажмите «← выбранные»)"))
         paper = self.cb_paper.currentText().strip() or "A4"
         paper_mm = self._resolve_paper_mm(paper, pages)
+        printer = self.cb_printer.currentText().strip()
+        # DEVMODE действителен только для принтера, у которого спрашивали
+        devmode = (self._editor_devmode
+                   if self._editor_devmode_printer == printer else None)
         return PrintJob(
             name=self.ed_name.text().strip() or tr("Задание {n}").format(n=len(self.jobs) + 1),
             pages=pages,
-            printer=self.cb_printer.currentText().strip(),
+            printer=printer,
             paper=paper,
             paper_mm=paper_mm,
             orientation=self.cb_orient.currentData(),
@@ -963,11 +1066,17 @@ class MainWindow(QMainWindow):
             duplex=self.cb_duplex.currentData(),
             copies=self.sp_copies.value(),
             color=self.cb_color.currentData(),
+            devmode=devmode,
+            devmode_printer=printer if devmode else "",
         )
 
     def _editor_from_job(self, job):
         self.ed_name.setText(job.name)
         self.ed_pages.setText(ranges_string(job.pages))
+        self._editor_devmode = getattr(job, "devmode", None)
+        self._editor_devmode_printer = (
+            getattr(job, "devmode_printer", "") or job.printer
+            if self._editor_devmode else "")
         self.cb_printer.setCurrentText(job.printer)
         self.cb_paper.setCurrentText(job.paper)
         self.cb_orient.setCurrentIndex(
@@ -1102,16 +1211,31 @@ class MainWindow(QMainWindow):
         _, sw, sh = self.document.paper_group_key(pages[0])
         return (sw, sh)
 
+    def _on_editor_printer_changed(self, text):
+        """Смена принтера в редакторе обнуляет сохранённый DEVMODE —
+        он привязан к принтеру, у которого запрашивали свойства."""
+        if text.strip() != self._editor_devmode_printer:
+            self._editor_devmode = None
+            self._editor_devmode_printer = ""
+
     def open_printer_properties(self):
         printer = self.cb_printer.currentText().strip()
         if not printer:
             QMessageBox.warning(self, APP_NAME, tr("Сначала выберите принтер"))
             return
-        props = printer_properties_dialog(int(self.winId()), printer)
+        # открываем диалог с настройками текущего задания (если были)
+        devmode = (self._editor_devmode
+                   if self._editor_devmode_printer == printer else None)
+        props = printer_properties_dialog(int(self.winId()), printer,
+                                          devmode=devmode)
         if props is None:
             self.statusBar().showMessage(
                 tr("Диалог свойств принтера закрыт без изменений"))
             return
+        # запоминаем полный DEVMODE — у задания будут свои настройки
+        # драйвера, даже если на этот принтер идут и другие задания
+        self._editor_devmode = props.get("devmode")
+        self._editor_devmode_printer = printer if self._editor_devmode else ""
         applied = []
         paper_mm = props.get("paper_mm")
         if paper_mm:
@@ -1146,10 +1270,11 @@ class MainWindow(QMainWindow):
                 self.cb_color.setCurrentIndex(idx)
                 applied.append(tr("цвет ")
                                + tr(dict(COLOR_LABELS)[props["color"]]).lower())
+        note = tr("Настройки драйвера сохранены в задании")
         self.statusBar().showMessage(
-            tr("Из свойств принтера подставлено: ") + ", ".join(applied)
-            if applied else
-            tr("Драйвер не вернул настроек — задание не изменено"))
+            (tr("Из свойств принтера подставлено: ") + ", ".join(applied)
+             + ". " + note)
+            if applied else note)
 
     def pick_paper_from_printer(self):
         printer = self.cb_printer.currentText().strip()
@@ -1235,16 +1360,24 @@ class MainWindow(QMainWindow):
             try:
                 parts = build_job_pdfs(self.document.path, job, tmpdir,
                                        f"job{i + 1:02d}")
+                # DEVMODE задания действителен только для своего принтера
+                job_devmode = (getattr(job, "devmode", None)
+                               if getattr(job, "devmode_printer", "") == job.printer
+                               else None)
                 for part_path, pages_out, orient in parts:
-                    if orient == "landscape":
-                        # плоттер/рулон: печать через GDI с явным DEVMODE —
-                        # форма бумаги (длинная сторона поперёк рулона)
+                    if orient == "landscape" or job_devmode:
+                        # плоттер/рулон ИЛИ задание со своими настройками
+                        # драйвера: печать через GDI с явным DEVMODE
                         from .gdi_print import print_pdf_gdi
                         sw, sh = job.paper_mm
+                        paper_mm = ((max(sw, sh), min(sw, sh))
+                                    if orient == "landscape"
+                                    else (min(sw, sh), max(sw, sh)))
                         ok, msg = print_pdf_gdi(
                             job.printer, part_path, job,
-                            paper_mm=(max(sw, sh), min(sw, sh)),
-                            doc_name=job.name)
+                            paper_mm=paper_mm,
+                            doc_name=job.name,
+                            devmode_base=job_devmode)
                     else:
                         ok, msg = print_job(sumatra, part_path, job, orient)
                     log.append(f"[{'OK' if ok else tr('ОШИБКА')}] {job.name}: {msg} "
@@ -1340,9 +1473,13 @@ class MainWindow(QMainWindow):
 
         self.btn_props.setText(tr("Свойства…"))
         self.btn_props.setToolTip(tr(
-            "Открыть диалог свойств драйвера принтера (как в Foxit Reader): "
-            "выбранные там формат, ориентация, копии, дуплекс и цвет "
-            "подставятся в задание"))
+            "Открыть диалог свойств драйвера принтера (как в Foxit Reader). "
+            "Настройки сохраняются в самом задании — у каждого задания "
+            "они свои, даже если задания печатаются на один принтер"))
+        self.btn_thumbs.setText(tr("Миниатюры…"))
+        self.btn_thumbs.setToolTip(tr(
+            "Открыть окно миниатюр и сформировать задание из произвольно "
+            "выбранных страниц (Ctrl — по одной, Shift — диапазон)"))
         self.cb_autorotate.setText(tr("Автоповорот"))
         self.cb_autorotate.setToolTip(tr(
             "Поворачивать альбомные страницы на 90°, чтобы они заняли "

@@ -185,21 +185,30 @@ def _pixmap_to_bgr(pix):
 
 
 def print_pdf_gdi(printer_name, pdf_path, job, paper_mm, dpi_max=300,
-                  doc_name="PDF Print Router"):
+                  doc_name="PDF Print Router", devmode_base=None):
     """Печать PDF через GDI с явным DEVMODE.
 
     paper_mm — (ширина, длина) листа в мм, как подаётся в принтер
     (для альбомного листа ширина > длины). Контент в PDF должен быть
-    уже собран под эти габариты. Возвращает (ok, сообщение).
+    уже собран под эти габариты. devmode_base — DEVMODE, сохранённый
+    в задании диалогом «Свойства» (свои настройки драйвера у каждого
+    задания); если None — берётся DEVMODE по умолчанию принтера.
+    Возвращает (ok, сообщение).
     """
     import pymupdf
 
     h_printer = _open_printer(printer_name)
     try:
-        buf = _get_devmode(h_printer, printer_name)
+        if devmode_base:
+            buf = ctypes.create_string_buffer(bytes(devmode_base),
+                                              len(devmode_base))
+        else:
+            buf = _get_devmode(h_printer, printer_name)
         forms = get_printer_forms(printer_name)
         form_id = _find_form_id(forms, paper_mm[0], paper_mm[1])
-        _patch_devmode(buf, form_id, paper_mm, job.copies,
+        # Копии уже размножены в самом PDF комплектами 1..N —
+        # драйверу передаём одну копию (порядок «123, 123»).
+        _patch_devmode(buf, form_id, paper_mm, 1,
                        job.duplex, None if job.color == "auto" else job.color)
 
         hdc = _gdi32.CreateDCW("WINSPOOL", printer_name, None, buf)

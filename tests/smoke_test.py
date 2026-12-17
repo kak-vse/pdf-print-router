@@ -126,15 +126,19 @@ assert "disable-auto-rotation" in _settings
 assert "portrait" in _settings
 print("[ok] настройки Sumatra (disable-auto-rotation)")
 
-# --- копии: Sumatra понимает "Nx", а не "copies=N" ---
-_cj = PrintJob(name="t", pages=[0], printer="P", copies=3)
+# --- копии: размножаются в самом PDF комплектами 1..N ---
+_cj = PrintJob(name="t", pages=[0, 1], paper="A4", paper_mm=(210.0, 297.0),
+               printer="P", copies=3)
+_cp = build_job_pdfs(_src, _cj, _tmp, "copies")
+assert _cp[0][1] == 6, _cp            # 2 стр. × 3 копии
 _cs = sumatra_settings_string(_cj, "portrait")
-assert "3x" in _cs and "copies" not in _cs, _cs
-assert "collate" in _cs
-_c1 = sumatra_settings_string(PrintJob(name="t", pages=[0], printer="P",
-                                       copies=1), "portrait")
-assert "1x" not in _c1
-print("[ok] копии в настройках Sumatra (3x + collate)")
+assert "3x" not in _cs and "copies" not in _cs, _cs   # драйверу — 1 копия
+# дуплекс: каждая копия добивается до чётного числа страниц
+_cd = PrintJob(name="t", pages=[0], paper="A4", paper_mm=(210.0, 297.0),
+               copies=2, duplex="long")
+_cdp = build_job_pdfs(_src, _cd, _tmp, "copies_duplex")
+assert _cdp[0][1] == 4, _cdp          # (1 стр. + 1 пустая) × 2 копии
+print("[ok] копии размножены в PDF (порядок 123, 123)")
 
 # --- автоцентрирование выключено: контент прижат к углу с полем ---
 from app.jobs import _scaled_transform  # noqa: E402
@@ -196,6 +200,25 @@ for _r in (0, 2):
 _sel = win.selected_jobs()
 assert _sel == [win.jobs[0], win.jobs[2]], [j.name for j in _sel]
 print("[ok] мультивыбор заданий: selected_jobs() = строки 0 и 2")
+
+# окно миниатюр: произвольный выбор страниц (не по порядку)
+from app.main_window import ThumbnailsDialog  # noqa: E402
+_dlg = ThumbnailsDialog(win, win._current_tab.thumbs, win._current_tab.labels)
+_dlg.list.selectionModel().select(
+    _dlg.list.model().index(2, 0), QItemSelectionModel.Select)
+_dlg.list.selectionModel().select(
+    _dlg.list.model().index(0, 0), QItemSelectionModel.Select)
+assert _dlg.selected_pages() == [0, 2]
+assert _dlg.lbl_count.text() == "Выбрано страниц: 2"
+print("[ok] окно миниатюр: выбор произвольных страниц (0 и 2)")
+
+# DEVMODE хранится в задании и только для своего принтера
+_j = PrintJob(name="t", pages=[0], printer="HP", devmode=b"devmode-bytes",
+              devmode_printer="HP")
+assert _j.devmode == b"devmode-bytes"
+_j2 = PrintJob(name="t", pages=[0], printer="HP")
+assert _j2.devmode is None and _j2.devmode_printer == ""
+print("[ok] задание хранит свой DEVMODE (свои настройки драйвера)")
 
 # удаление
 win.jobs_table.selectRow(len(win.jobs) - 1)

@@ -60,12 +60,28 @@ _EN = {
     "Название:": "Name:",
     "Страницы:": "Pages:",
     "Свойства…": "Properties…",
-    "Открыть диалог свойств драйвера принтера (как в Foxit Reader): "
-    "выбранные там формат, ориентация, копии, дуплекс и цвет "
-    "подставятся в задание":
-        "Open the printer driver properties dialog (like in Foxit Reader): "
-        "the paper size, orientation, copies, duplex and color chosen "
-        "there will be applied to the job",
+    "Открыть диалог свойств драйвера принтера (как в Foxit Reader). "
+    "Настройки сохраняются в самом задании — у каждого задания "
+    "они свои, даже если задания печатаются на один принтер":
+        "Open the printer driver properties dialog (like in Foxit Reader). "
+        "Settings are stored in the job itself — each job keeps its own, "
+        "even if several jobs print to the same printer",
+    "Миниатюры…": "Thumbnails…",
+    "Открыть окно миниатюр и сформировать задание из произвольно "
+    "выбранных страниц (Ctrl — по одной, Shift — диапазон)":
+        "Open the thumbnails window and build a job from arbitrarily "
+        "selected pages (Ctrl — single pages, Shift — a range)",
+    "Миниатюры страниц": "Page thumbnails",
+    "Выбрать все": "Select all",
+    "Снять выделение": "Clear selection",
+    "Выбрано страниц: {n}": "Pages selected: {n}",
+    "Выделите нужные страницы: Ctrl — по одной, Shift — диапазон. "
+    "Порядок страниц в задании будет как в документе.":
+        "Select pages: Ctrl — one by one, Shift — a range. "
+        "The page order in the job will follow the document.",
+    "Выберите хотя бы одну страницу": "Select at least one page",
+    "Настройки драйвера сохранены в задании":
+        "Driver settings saved to the job",
     "Автоповорот": "Auto-rotate",
     "Поворачивать альбомные страницы на 90°, чтобы они заняли "
     "весь книжный лист (как «Автоповорот» в Foxit Reader). "

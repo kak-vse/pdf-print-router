@@ -32,6 +32,9 @@ class PrintJob:
     duplex: str = "none"
     copies: int = 1
     color: str = "auto"
+    devmode: bytes = None          # DEVMODE из диалога «Свойства» — свои
+                                   # настройки драйвера у каждого задания
+    devmode_printer: str = ""      # принтер, для которого получен DEVMODE
 
     def to_dict(self):
         d = asdict(self)
@@ -186,20 +189,27 @@ def build_job_pdf(source_path, job, out_path):
 
     margin_pt = job.margins_mm * MM_TO_PT
     writer = PdfWriter()
-    for idx in job.pages:
-        src = doc.pages[idx]
-        pw, ph = _page_size_pt(src)
-        rotate90 = content_needs_rotation(
-            job.orientation, job.auto_rotate, pw, ph)
-        t = _scaled_transform(src, tw, th, job.scale, margin_pt,
-                              job.scale_percent, job.auto_center, rotate90)
-        dst = PageObject.create_blank_page(width=tw, height=th)
-        dst.merge_transformed_page(src, t)
-        writer.add_page(dst)
-
-    # Дуплекс: добиваем до чётного числа, чтобы копии не съезжали на один лист
-    if job.duplex in ("long", "short") and len(job.pages) % 2 == 1:
-        writer.add_blank_page(width=tw, height=th)
+    # Копии размножаем прямо в PDF: каждая копия — полный комплект
+    # страниц 1..N. Тогда порядок «123, 123» гарантирован на любом
+    # принтере, а драйверу передаётся одна копия (SumatraPDF и GDI).
+    copies = max(1, job.copies)
+    pad_blank = (job.duplex in ("long", "short")
+                 and len(job.pages) % 2 == 1)
+    for _copy in range(copies):
+        for idx in job.pages:
+            src = doc.pages[idx]
+            pw, ph = _page_size_pt(src)
+            rotate90 = content_needs_rotation(
+                job.orientation, job.auto_rotate, pw, ph)
+            t = _scaled_transform(src, tw, th, job.scale, margin_pt,
+                                  job.scale_percent, job.auto_center, rotate90)
+            dst = PageObject.create_blank_page(width=tw, height=th)
+            dst.merge_transformed_page(src, t)
+            writer.add_page(dst)
+        # Дуплекс: добиваем каждую копию до чётного числа, чтобы
+        # следующая копия не съезжала на оборот предыдущего листа
+        if pad_blank:
+            writer.add_blank_page(width=tw, height=th)
 
     with open(out_path, "wb") as f:
         writer.write(f)
