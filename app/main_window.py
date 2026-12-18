@@ -1365,9 +1365,14 @@ class MainWindow(QMainWindow):
                                if getattr(job, "devmode_printer", "") == job.printer
                                else None)
                 for part_path, pages_out, orient in parts:
-                    if orient == "landscape" or job_devmode:
-                        # плоттер/рулон ИЛИ задание со своими настройками
-                        # драйвера: печать через GDI с явным DEVMODE
+                    if orient == "landscape" or job_devmode \
+                            or job.color == "mono":
+                        # плоттер/рулон, задание со своими настройками
+                        # драйвера ИЛИ монохромная печать: через GDI с явным
+                        # DEVMODE — только так драйвер получает режим
+                        # «только чёрный тонер» (dmColor=MONOCHROME);
+                        # SumatraPDF «monochrome» — это лишь серый рендер,
+                        # драйвер остаётся цветным и собирает чёрный из CMYK
                         from .gdi_print import print_pdf_gdi
                         sw, sh = job.paper_mm
                         paper_mm = ((max(sw, sh), min(sw, sh))

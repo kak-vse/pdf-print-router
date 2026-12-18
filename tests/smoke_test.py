@@ -140,6 +140,20 @@ _cdp = build_job_pdfs(_src, _cd, _tmp, "copies_duplex")
 assert _cdp[0][1] == 4, _cdp          # (1 стр. + 1 пустая) × 2 копии
 print("[ok] копии размножены в PDF (порядок 123, 123)")
 
+# --- растр для GDI: строки выровнены до 4 байт (иначе диагональный сдвиг) ---
+from app.gdi_print import _pixmap_to_bgr  # noqa: E402
+
+_pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 5, 2))
+_pix.set_pixel(4, 0, (10, 20, 30))   # последний пиксель 1-й строки
+_pix.set_pixel(0, 1, (40, 50, 60))   # первый пиксель 2-й строки
+_b = _pixmap_to_bgr(_pix)
+# ширина 5 → строка 15 байт, выравнивание до 16; всего 2 × 16 = 32
+assert len(_b) == 32, len(_b)
+assert tuple(_b[12:15]) == (30, 20, 10)      # BGR пикселя (4, 0)
+assert _b[15] == 0                            # байт выравнивания
+assert tuple(_b[16:19]) == (60, 50, 40)      # BGR пикселя (0, 1)
+print("[ok] растр GDI: шаг строки выровнен до 4 байт (без диагонали)")
+
 # --- автоцентрирование выключено: контент прижат к углу с полем ---
 from app.jobs import _scaled_transform  # noqa: E402
 page = PdfWriter().add_blank_page(width=100, height=100)

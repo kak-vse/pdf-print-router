@@ -177,10 +177,14 @@ def _pixmap_to_bgr(pix):
         img = img[:, :, :3]
     bgr = img[:, :, ::-1]
     row_bytes = pix.width * 3
-    pad = (4 - row_bytes % 4) % 4
-    if pad:
-        bgr = np.concatenate(
-            [bgr, np.zeros((pix.height, pad, 3), dtype=np.uint8)], axis=1)
+    stride = (row_bytes + 3) & ~3   # строки DIB выровнены до 4 БАЙТ
+    bgr = bgr.reshape(pix.height, row_bytes)
+    if stride != row_bytes:
+        # паддинг — в БАЙТАХ; неверный шаг строки даёт диагональный сдвиг
+        # изображения по всей высоте
+        padded = np.zeros((pix.height, stride), dtype=np.uint8)
+        padded[:, :row_bytes] = bgr
+        bgr = padded
     return bgr.tobytes()
 
 
