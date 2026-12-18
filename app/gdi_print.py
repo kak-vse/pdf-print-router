@@ -41,6 +41,35 @@ _VERTRES = 10
 
 _DIB_RGB_COLORS = 0
 _SRCCOPY = 0x00CC0020
+_SRCAND = 0x008800C6
+
+
+def _split_k_planes(img):
+    """RGB (h, w, 3) → (цветная плоскость, битовая маска чёрного).
+
+    Нейтральные тёмные пиксели (R≈G≈B и темнее порога) выносятся в
+    монохромную маску — драйвер печатает 1-битное изображение только
+    чёрным тонером. В цветной плоскости нейтральные пиксели выбеливаются,
+    чтобы драйвер не собирал из них чёрный из CMYK.
+    """
+    mx = img.max(axis=2).astype(np.int16)
+    mn = img.min(axis=2).astype(np.int16)
+    neutral = (mx - mn) <= 12
+    dark = img.astype(np.int16).mean(axis=2) < 200
+    content = neutral & dark
+    color = img.copy()
+    color[neutral] = 255
+    return color, content
+
+
+def _mask_to_1bpp(content):
+    """bool (h, w) → (bytes, stride) 1-битного DIB: 0=чёрный, 1=белый."""
+    h, w = content.shape
+    stride = ((w + 31) // 32) * 4
+    bits = np.ones((h, stride * 8), dtype=np.uint8)
+    bits[:, :w] = np.where(content, 0, 1)
+    packed = np.packbits(bits, axis=1)
+    return packed.tobytes(), stride
 
 
 class _PRINTER_DEFAULTS(ctypes.Structure):
@@ -138,10 +167,20 @@ _OFF_PAPERWIDTH = 82
 _OFF_COPIES = 86
 _OFF_COLOR = 92
 _OFF_DUPLEX = 94
+_OFF_ICMMETHOD = 188
+
+_DM_ICMMETHOD = 0x00800000
+_DMICMMETHOD_NONE = 1
 
 
-def _patch_devmode(buf, form_id, paper_mm, copies, duplex, color):
+def _patch_devmode(buf, form_id, paper_mm, copies, duplex, color,
+                   icm_off=False):
     fields = struct.unpack_from("<I", buf, _OFF_FIELDS)[0]
+    if icm_off:
+        # Отключить цветокоррекцию драйвера: чёрный растр уходит как
+        # чистый K-тонер (иначе ICM собирает «богатый чёрный» из CMYK)
+        struct.pack_into("<I", buf, _OFF_ICMMETHOD, _DMICMMETHOD_NONE)
+        fields |= _DM_ICMMETHOD
     # Ориентация всегда «книжная»: лист уже собран в нужных габаритах,
     # форма (ширина × длина) передаётся как есть.
     struct.pack_into("<h", buf, _OFF_ORIENTATION, 1)
@@ -169,27 +208,51 @@ def _patch_devmode(buf, form_id, paper_mm, copies, duplex, color):
     struct.pack_into("<I", buf, _OFF_FIELDS, fields)
 
 
+def _rgb_to_bgr_bytes(img):
+    """RGB (h, w, 3) → bytes BGR24, строки выровнены до 4 байт."""
+    bgr = img[:, :, ::-1]
+    row_bytes = img.shape[1] * 3
+    stride = (row_bytes + 3) & ~3   # строки DIB выровнены до 4 БАЙТ
+    bgr = bgr.reshape(img.shape[0], row_bytes)
+    if stride != row_bytes:
+        # паддинг — в БАЙТАХ; неверный шаг строки даёт диагональный сдвиг
+        # изображения по всей высоте
+        padded = np.zeros((img.shape[0], stride), dtype=np.uint8)
+        padded[:, :row_bytes] = bgr
+        bgr = padded
+    return bgr.tobytes()
+
+
 def _pixmap_to_bgr(pix):
     """PyMuPDF Pixmap (RGB/RGBA) → bytes BGR24, строки выровнены до 4 байт."""
     img = np.frombuffer(pix.samples, dtype=np.uint8)
     img = img.reshape(pix.height, pix.width, pix.n)
     if pix.n == 4:
         img = img[:, :, :3]
-    bgr = img[:, :, ::-1]
-    row_bytes = pix.width * 3
-    stride = (row_bytes + 3) & ~3   # строки DIB выровнены до 4 БАЙТ
-    bgr = bgr.reshape(pix.height, row_bytes)
-    if stride != row_bytes:
-        # паддинг — в БАЙТАХ; неверный шаг строки даёт диагональный сдвиг
-        # изображения по всей высоте
-        padded = np.zeros((pix.height, stride), dtype=np.uint8)
-        padded[:, :row_bytes] = bgr
-        bgr = padded
-    return bgr.tobytes()
+    return _rgb_to_bgr_bytes(img)
+
+
+def _draw_dib(hdc, page_w, page_h, w, h, data, bpp, palette, rop):
+    """StretchDIBits на всю страницу. palette — (цвет0, цвет1) для 1 бит."""
+    bmi = _BITMAPINFO()
+    bmi.bmiHeader.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
+    bmi.bmiHeader.biWidth = w
+    bmi.bmiHeader.biHeight = -h      # сверху вниз
+    bmi.bmiHeader.biPlanes = 1
+    bmi.bmiHeader.biBitCount = bpp
+    bmi.bmiHeader.biCompression = 0  # BI_RGB
+    if palette:
+        bmi.bmiColors[0] = palette[0]
+        bmi.bmiColors[1] = palette[1]
+    res = _gdi32.StretchDIBits(hdc, 0, 0, page_w, page_h, 0, 0, w, h,
+                               data, ctypes.byref(bmi),
+                               _DIB_RGB_COLORS, rop)
+    return res not in (0, -1)
 
 
 def print_pdf_gdi(printer_name, pdf_path, job, paper_mm, dpi_max=300,
-                  doc_name="PDF Print Router", devmode_base=None):
+                  doc_name="PDF Print Router", devmode_base=None,
+                  icm_off=False, k_overlay=False):
     """Печать PDF через GDI с явным DEVMODE.
 
     paper_mm — (ширина, длина) листа в мм, как подаётся в принтер
@@ -213,7 +276,8 @@ def print_pdf_gdi(printer_name, pdf_path, job, paper_mm, dpi_max=300,
         # Копии уже размножены в самом PDF комплектами 1..N —
         # драйверу передаём одну копию (порядок «123, 123»).
         _patch_devmode(buf, form_id, paper_mm, 1,
-                       job.duplex, None if job.color == "auto" else job.color)
+                       job.duplex, None if job.color == "auto" else job.color,
+                       icm_off=icm_off)
 
         hdc = _gdi32.CreateDCW("WINSPOOL", printer_name, None, buf)
         if not hdc:
@@ -236,24 +300,37 @@ def print_pdf_gdi(printer_name, pdf_path, job, paper_mm, dpi_max=300,
                         zoom = min(dpi_max, dpi_x, dpi_y) / 72.0
                         pix = page.get_pixmap(
                             matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
-                        data = _pixmap_to_bgr(pix)
-                        bmi = _BITMAPINFO()
-                        bmi.bmiHeader.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
-                        bmi.bmiHeader.biWidth = pix.width
-                        bmi.bmiHeader.biHeight = -pix.height  # сверху вниз
-                        bmi.bmiHeader.biPlanes = 1
-                        bmi.bmiHeader.biBitCount = 24
-                        bmi.bmiHeader.biCompression = 0  # BI_RGB
 
                         if _gdi32.StartPage(hdc) <= 0:
                             return False, tr("StartPage: ошибка драйвера")
-                        res = _gdi32.StretchDIBits(
-                            hdc, 0, 0, page_w, page_h,
-                            0, 0, pix.width, pix.height,
-                            data, ctypes.byref(bmi),
-                            _DIB_RGB_COLORS, _SRCCOPY)
-                        if res in (0, -1):
-                            return False, tr("StretchDIBits: ошибка вывода")
+                        if k_overlay:
+                            # Две плоскости: цветная (24 бит) + монохромная
+                            # маска чёрного (1 бит) поверх через SRCAND —
+                            # драйвер печатает маску только чёрным тонером
+                            img = np.frombuffer(pix.samples, dtype=np.uint8)
+                            img = img.reshape(pix.height, pix.width, pix.n)
+                            if pix.n == 4:
+                                img = img[:, :, :3]
+                            color, content = _split_k_planes(img)
+                            ok = _draw_dib(hdc, page_w, page_h,
+                                           pix.width, pix.height,
+                                           _rgb_to_bgr_bytes(color), 24,
+                                           None, _SRCCOPY)
+                            if ok:
+                                mdata, _ = _mask_to_1bpp(content)
+                                ok = _draw_dib(hdc, page_w, page_h,
+                                               pix.width, pix.height,
+                                               mdata, 1, (0, 0xFFFFFF),
+                                               _SRCAND)
+                            if not ok:
+                                return False, tr("StretchDIBits: ошибка вывода")
+                        else:
+                            ok = _draw_dib(hdc, page_w, page_h,
+                                           pix.width, pix.height,
+                                           _pixmap_to_bgr(pix), 24,
+                                           None, _SRCCOPY)
+                            if not ok:
+                                return False, tr("StretchDIBits: ошибка вывода")
                         if _gdi32.EndPage(hdc) <= 0:
                             return False, tr("EndPage: ошибка драйвера")
                 finally:

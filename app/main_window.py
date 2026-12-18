@@ -688,6 +688,15 @@ class MainWindow(QMainWindow):
         auto_row.addStretch(1)
         form.addRow("", auto_row)
 
+        self.cb_vector = QCheckBox(tr("Векторная печать"))
+        self.cb_vector.setChecked(True)
+        self.cb_vector.setToolTip(tr(
+            "Печатать текст и линии командами, а не картинкой (как Foxit "
+            "Reader): драйвер печатает чёрное ТОЛЬКО чёрным тонером, "
+            "цветные изображения остаются цветными. Снимите галочку, "
+            "если на каком-то файле появятся артефакты"))
+        form.addRow("", self.cb_vector)
+
         paper_row = QHBoxLayout()
         self.cb_paper = QComboBox()
         self.cb_paper.setEditable(True)
@@ -1062,6 +1071,7 @@ class MainWindow(QMainWindow):
             scale_percent=self.sp_scale_percent.value(),
             auto_rotate=self.cb_autorotate.isChecked(),
             auto_center=self.cb_autocenter.isChecked(),
+            vector_print=self.cb_vector.isChecked(),
             margins_mm=self.sp_margin.value(),
             duplex=self.cb_duplex.currentData(),
             copies=self.sp_copies.value(),
@@ -1086,6 +1096,7 @@ class MainWindow(QMainWindow):
         self._on_scale_changed()
         self.cb_autorotate.setChecked(job.auto_rotate)
         self.cb_autocenter.setChecked(job.auto_center)
+        self.cb_vector.setChecked(getattr(job, "vector_print", True))
         self.cb_duplex.setCurrentIndex(max(0, self.cb_duplex.findData(job.duplex)))
         self.sp_copies.setValue(job.copies)
         self.sp_margin.setValue(job.margins_mm)
@@ -1365,7 +1376,20 @@ class MainWindow(QMainWindow):
                                if getattr(job, "devmode_printer", "") == job.printer
                                else None)
                 for part_path, pages_out, orient in parts:
-                    if orient == "landscape" or job_devmode \
+                    if getattr(job, "vector_print", False):
+                        # векторная печать: текст и линии — командами GDI,
+                        # чёрное печатается только чёрным тонером
+                        from .vector_print import print_pdf_vector
+                        sw, sh = job.paper_mm
+                        paper_mm = ((max(sw, sh), min(sw, sh))
+                                    if orient == "landscape"
+                                    else (min(sw, sh), max(sw, sh)))
+                        ok, msg = print_pdf_vector(
+                            job.printer, part_path, job,
+                            paper_mm=paper_mm,
+                            doc_name=job.name,
+                            devmode_base=job_devmode)
+                    elif orient == "landscape" or job_devmode \
                             or job.color == "mono":
                         # плоттер/рулон, задание со своими настройками
                         # драйвера ИЛИ монохромная печать: через GDI с явным
@@ -1493,6 +1517,12 @@ class MainWindow(QMainWindow):
         self.cb_autocenter.setText(tr("Автоцентрирование"))
         self.cb_autocenter.setToolTip(tr(
             "Центрировать содержимое на листе (иначе — от левого верхнего угла)"))
+        self.cb_vector.setText(tr("Векторная печать"))
+        self.cb_vector.setToolTip(tr(
+            "Печатать текст и линии командами, а не картинкой (как Foxit "
+            "Reader): драйвер печатает чёрное ТОЛЬКО чёрным тонером, "
+            "цветные изображения остаются цветными. Снимите галочку, "
+            "если на каком-то файле появятся артефакты"))
         self.btn_from_printer.setText(tr("Формат из принтера…"))
         self.btn_from_printer.setToolTip(tr(
             "Показать форматы бумаги, поддерживаемые драйвером "
@@ -1506,10 +1536,10 @@ class MainWindow(QMainWindow):
         self.ed_pages.setPlaceholderText(tr("например: 1-3,7"))
         self.sp_margin.setSuffix(" " + tr("мм"))
 
-        for row, key in ((0, "Принтер:"), (1, "Копии:"), (3, "Бумага:"),
-                         (5, "Ориентация:"), (6, "Дуплекс:"), (7, "Цвет:"),
-                         (8, "Масштаб:"), (9, "Поля:"), (10, "Название:"),
-                         (11, "Страницы:")):
+        for row, key in ((0, "Принтер:"), (1, "Копии:"), (4, "Бумага:"),
+                         (6, "Ориентация:"), (7, "Дуплекс:"), (8, "Цвет:"),
+                         (9, "Масштаб:"), (10, "Поля:"), (11, "Название:"),
+                         (12, "Страницы:")):
             item = self._form.itemAt(row, QFormLayout.LabelRole)
             if item is not None and item.widget() is not None:
                 item.widget().setText(tr(key))

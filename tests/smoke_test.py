@@ -154,6 +154,17 @@ assert _b[15] == 0                            # байт выравнивани�
 assert tuple(_b[16:19]) == (60, 50, 40)      # BGR пикселя (0, 1)
 print("[ok] растр GDI: шаг строки выровнен до 4 байт (без диагонали)")
 
+# --- векторная печать: разбор имён шрифтов и субсетов ---
+from app.vector_print import _ttf_names, _strip_subset  # noqa: E402
+
+_fam, _ps = _ttf_names(open(r"C:\Windows\Fonts\arial.ttf", "rb").read())
+assert _fam == "Arial" and _ps and "Arial" in _ps, (_fam, _ps)
+assert _strip_subset("ABCDEF+ArialMT") == "ArialMT"
+assert _strip_subset("ArialMT") == "ArialMT"
+assert _strip_subset("GOST type A") == "GOST type A"
+assert _strip_subset("ABCDEFG") == "ABCDEFG"
+print("[ok] векторная печать: имена шрифтов и субсеты")
+
 # --- автоцентрирование выключено: контент прижат к углу с полем ---
 from app.jobs import _scaled_transform  # noqa: E402
 page = PdfWriter().add_blank_page(width=100, height=100)

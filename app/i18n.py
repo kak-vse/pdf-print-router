@@ -92,6 +92,14 @@ _EN = {
     "Автоцентрирование": "Auto-center",
     "Центрировать содержимое на листе (иначе — от левого верхнего угла)":
         "Center the content on the sheet (otherwise align to the top-left corner)",
+    "Векторная печать": "Vector printing",
+    "Печатать текст и линии командами, а не картинкой (как Foxit "
+    "Reader): драйвер печатает чёрное ТОЛЬКО чёрным тонером, "
+    "цветные изображения остаются цветными. Снимите галочку, "
+    "если на каком-то файле появятся артефакты":
+        "Print text and lines as drawing commands, not a bitmap (like "
+        "Foxit Reader): the driver prints black with the black toner "
+        "ONLY, color images stay color. Uncheck if any file shows artifacts",
     "Формат из принтера…": "Size from printer…",
     "Показать форматы бумаги, поддерживаемые драйвером "
     "выбранного принтера, и подставить один из них":
@@ -267,6 +275,15 @@ _EN = {
     "StretchDIBits: ошибка вывода": "StretchDIBits: output error",
     "EndPage: ошибка драйвера": "EndPage: driver error",
     "отправлено на печать (GDI)": "sent to printer (GDI)",
+    "шрифт xref={xref} не загружается": "font xref={xref} failed to load",
+    "CreateFont не удался для «{f}»": "CreateFont failed for “{f}”",
+    "повёрнутое изображение xref={xref}": "rotated image xref={xref}",
+    "градиентная заливка (shading)": "gradient fill (shading)",
+    "шрифт «{f}» не найден среди ресурсов":
+        "font “{f}” not found among resources",
+    "отправлено (векторно; растром: {w})":
+        "sent (vector; rasterized: {w})",
+    "отправлено на печать (векторно)": "sent to printer (vector)",
 
     # ---- запуск не в Windows ----
     "Принтеры не найдены (это нормально при запуске не в Windows)":

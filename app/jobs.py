@@ -35,6 +35,7 @@ class PrintJob:
     devmode: bytes = None          # DEVMODE из диалога «Свойства» — свои
                                    # настройки драйвера у каждого задания
     devmode_printer: str = ""      # принтер, для которого получен DEVMODE
+    vector_print: bool = True      # векторная печать (чистый чёрный K-тонер)
 
     def to_dict(self):
         d = asdict(self)
