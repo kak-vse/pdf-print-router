@@ -310,7 +310,7 @@ def _draw_images(hdc, doc, page, k, page_h):
                 img = img[:, :, :3]
             data = _rgb_to_bgr_bytes_np(img)
             x0 = int(round(rect.x0 * k))
-            y0 = int(round(page_h - rect.y1 * k))
+            y0 = int(round(rect.y0 * k))
             w = max(1, int(round(rect.width * k)))
             h = max(1, int(round(rect.height * k)))
             _stretch(hdc, x0, y0, w, h, pix.width, pix.height, data)
@@ -376,8 +376,8 @@ def _draw_paths(hdc, page, k, page_h):
             if sc is not None:
                 _gdi32.IntersectClipRect(
                     hdc,
-                    int(sc.x0 * k), int(page_h - sc.y1 * k),
-                    int(sc.x1 * k) + 1, int(page_h - sc.y0 * k) + 1)
+                    int(sc.x0 * k), int(sc.y0 * k),
+                    int(sc.x1 * k) + 1, int(sc.y1 * k) + 1)
             if "s" in dtype:
                 width_px = max(1, int(round(d.get("width", 1.0) * k)))
                 dashes = _parse_dashes(d.get("dashes") or "", k)
@@ -404,31 +404,31 @@ def _draw_paths(hdc, page, k, page_h):
                 if op == "l":
                     p1, p2 = item[1], item[2]
                     _gdi32.MoveToEx(hdc, int(round(p1.x * k)),
-                                    int(round(page_h - p1.y * k)), None)
+                                    int(round(p1.y * k)), None)
                     _gdi32.LineTo(hdc, int(round(p2.x * k)),
-                                  int(round(page_h - p2.y * k)))
+                                  int(round(p2.y * k)))
                 elif op == "c":
                     bp = (_POINT * 3)()
                     _gdi32.MoveToEx(hdc, int(round(item[1].x * k)),
-                                    int(round(page_h - item[1].y * k)), None)
+                                    int(round(item[1].y * k)), None)
                     for i, p in enumerate(item[2:5]):
                         bp[i].x = int(round(p.x * k))
-                        bp[i].y = int(round(page_h - p.y * k))
+                        bp[i].y = int(round(p.y * k))
                     _gdi32.PolyBezierTo(hdc, bp, 3)
                 elif op == "re":
                     r = item[1]
                     _gdi32.Rectangle(
                         hdc,
-                        int(round(r.x0 * k)), int(round(page_h - r.y1 * k)),
-                        int(round(r.x1 * k)), int(round(page_h - r.y0 * k)))
+                        int(round(r.x0 * k)), int(round(r.y0 * k)),
+                        int(round(r.x1 * k)), int(round(r.y1 * k)))
                 elif op == "qu":
                     q = item[1]
                     pts = [q.ul, q.ur, q.lr, q.ll]
                     _gdi32.MoveToEx(hdc, int(round(pts[0].x * k)),
-                                    int(round(page_h - pts[0].y * k)), None)
+                                    int(round(pts[0].y * k)), None)
                     for p in pts[1:] + [pts[0]]:
                         _gdi32.LineTo(hdc, int(round(p.x * k)),
-                                      int(round(page_h - p.y * k)))
+                                      int(round(p.y * k)))
             if d.get("closePath"):
                 _gdi32.CloseFigure(hdc)
             _gdi32.EndPath(hdc)
@@ -474,7 +474,7 @@ def _draw_text(hdc, doc, page, k, page_h, fonts):
                         _gdi32.ExtTextOutW(
                             hdc,
                             int(round(ox * k)),
-                            int(round(page_h - oy * k)),
+                            int(round(oy * k)),
                             0, None, c, len(c), None)
                 finally:
                     _gdi32.SelectObject(hdc, old)
@@ -488,7 +488,8 @@ def _draw_page_vector(hdc, doc, page, page_w, page_h, fonts):
 
 
 def print_pdf_vector(printer_name, pdf_path, job, paper_mm, dpi_max=300,
-                     doc_name="PDF Print Router", devmode_base=None):
+                     doc_name="PDF Print Router", devmode_base=None,
+                     output_file=None):
     """Векторная печать через GDI. Возвращает (ok, сообщение).
 
     Страницы, которые не удалось воспроизвести векторно, печатаются
@@ -524,7 +525,8 @@ def print_pdf_vector(printer_name, pdf_path, job, paper_mm, dpi_max=300,
             doc = pymupdf.open(pdf_path)
             fonts = _FontCache(doc, tmpdir)
             try:
-                di = _DOCINFO(ctypes.sizeof(_DOCINFO), doc_name, None, None, 0)
+                di = _DOCINFO(ctypes.sizeof(_DOCINFO), doc_name, output_file,
+                              None, 0)
                 if _gdi32.StartDocW(hdc, ctypes.byref(di)) <= 0:
                     return False, tr("StartDoc: задание не создано")
                 try:
