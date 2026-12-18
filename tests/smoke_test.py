@@ -165,6 +165,19 @@ assert _strip_subset("GOST type A") == "GOST type A"
 assert _strip_subset("ABCDEFG") == "ABCDEFG"
 print("[ok] векторная печать: имена шрифтов и субсеты")
 
+# --- подстановка системных шрифтов (субсеты без name/cmap) ---
+from app.vector_print import _ps_to_family, _system_font_families  # noqa: E402
+
+_f, _b, _i = _ps_to_family("KSMOJK+TimesNewRomanPS-BoldMT")
+assert (_f, _b, _i) == ("Times New Roman", True, False), (_f, _b, _i)
+assert _ps_to_family("ArialMT") == ("Arial", False, False)
+assert _ps_to_family("ABCDEF+CourierNewPSMT")[0] == "Courier New"
+assert _ps_to_family("Helvetica-Bold") == ("Arial", True, False)
+assert _ps_to_family("TimesNewRomanPSMT") == ("Times New Roman", False, False)
+assert "times new roman" in _system_font_families()
+assert "arial" in _system_font_families()
+print("[ok] подстановка системных шрифтов (PS-имя → семейство)")
+
 # --- автоцентрирование выключено: контент прижат к углу с полем ---
 from app.jobs import _scaled_transform  # noqa: E402
 page = PdfWriter().add_blank_page(width=100, height=100)

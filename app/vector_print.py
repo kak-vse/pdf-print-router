@@ -126,69 +126,142 @@ def _strip_subset(name):
     return name
 
 
+_PS_FAMILY_ALIAS = {"helvetica": "Arial", "times": "Times New Roman",
+                    "courier": "Courier New"}
+
+
+def _ps_to_family(psname):
+    """'TimesNewRomanPS-BoldMT' → ('Times New Roman', bold, italic).
+
+    Используется для подстановки системного шрифта Windows, когда
+    встроенный в PDF шрифт непригоден для GDI (субсет без таблиц
+    name/cmap) или шрифт не встроен вовсе.
+    """
+    import re
+    n = _strip_subset(psname)
+    low = n.lower()
+    bold = "bold" in low
+    italic = "italic" in low or "oblique" in low
+    base = n.split("-")[0]
+    for tok in ("PSMT", "PS", "MT"):
+        base = base.replace(tok, "")
+    base = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", base).strip()
+    return _PS_FAMILY_ALIAS.get(base.lower(), base), bold, italic
+
+
+_system_families_cache = None
+
+
+def _system_font_families():
+    """Семейства шрифтов, установленных в Windows: {нижний_регистр: имя}."""
+    global _system_families_cache
+    if _system_families_cache is not None:
+        return _system_families_cache
+    import winreg
+    fams = {}
+    for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        try:
+            key = winreg.OpenKey(
+                root, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts")
+        except OSError:
+            continue
+        i = 0
+        while True:
+            try:
+                name, _val, _t = winreg.EnumValue(key, i)
+            except OSError:
+                break
+            i += 1
+            n = name.lower()
+            for suf in (" (truetype)", " (opentype)",
+                        " (truetype collection)"):
+                if n.endswith(suf):
+                    n = n[:-len(suf)]
+                    break
+            for style in (" bold italic", " bold", " italic", " regular"):
+                if n.endswith(style):
+                    n = n[:-len(style)]
+                    break
+            fams.setdefault(n.strip(), name.split(" (")[0])
+    _system_families_cache = fams
+    return fams
+
+
 class _FontCache:
     """Встроенные шрифты документа → загруженные временные GDI-шрифты."""
 
     def __init__(self, doc, tmpdir):
         self.doc = doc
         self.tmpdir = tmpdir
-        self.by_xref = {}      # xref -> (family, psname) или None
-        self.aliases = {}      # имя спана -> xref
-        self.hfonts = {}       # (family, hpx, esc) -> HFONT
+        self.by_xref = {}      # xref -> (family, weight, italic, psname)|None
+        self.aliases = {}      # имя шрифта спана -> xref
+        self.hfonts = {}       # (family, hpx, esc, weight, italic) -> HFONT
         self._files = []
 
-    def _load(self, xref):
+    def _load(self, xref, basefont):
+        """Загружает шрифт: встроенный файл или системная подстановка.
+
+        Возвращает (family, weight, italic, psname) или None.
+        """
         if xref in self.by_xref:
             return self.by_xref[xref]
-        names = None
+        info = None
         try:
             _name, ext, _type, buf = self.doc.extract_font(xref)
             if buf and ext in ("ttf", "otf"):
                 fam, ps = _ttf_names(buf)
                 if fam:
+                    # полноценный встроенный шрифт — грузим как временный
                     path = os.path.join(self.tmpdir, f"fnt{xref}.{ext}")
                     with open(path, "wb") as f:
                         f.write(buf)
                     self._files.append(path)
                     if _gdi32.AddFontResourceExW(path, _FR_PRIVATE, 0):
-                        names = (fam, ps)
+                        info = (fam, 400, 0, ps or fam)
         except Exception:
-            names = None
-        self.by_xref[xref] = names
-        return names
+            info = None
+        if info is None:
+            # субсет без name/cmap или невстроенный шрифт — подставляем
+            # системный по имени (как делает Foxit/Acrobat)
+            family, bold, italic = _ps_to_family(basefont)
+            if family.lower() in _system_font_families():
+                info = (family, 700 if bold else 400,
+                        1 if italic else 0, basefont)
+        self.by_xref[xref] = info
+        return info
 
     def register_page_fonts(self, page):
         """Строит таблицу псевдонимов имён шрифтов страницы → xref."""
         for f in self.doc.get_page_fonts(page.number, full=True):
             xref, basefont = f[0], f[3]
             self.aliases.setdefault(_strip_subset(basefont), xref)
-            loaded = self._load(xref)
+            loaded = self._load(xref, basefont)
             if loaded:
-                fam, ps = loaded
+                fam, _w, _i, ps = loaded
                 self.aliases.setdefault(_strip_subset(fam), xref)
-                if ps:
-                    self.aliases.setdefault(_strip_subset(ps), xref)
+                self.aliases.setdefault(_strip_subset(ps), xref)
 
     def family_for_span(self, span_font):
-        """Имя семейства GDI для шрифта спана (по его внутреннему имени)."""
+        """(family, weight, italic) для шрифта спана (по его имени)."""
         xref = self.aliases.get(_strip_subset(span_font))
         if xref is None:
             raise VectorFallback(
                 tr("шрифт «{f}» не найден среди ресурсов")
                 .format(f=span_font))
-        loaded = self._load(xref)
+        loaded = self.by_xref.get(xref)
         if not loaded:
             raise VectorFallback(
-                tr("шрифт «{f}» не загружается").format(f=span_font))
-        return loaded[0]
+                tr("шрифт «{f}» не загружается и нет системной замены")
+                .format(f=span_font))
+        return loaded[0], loaded[1], loaded[2]
 
-    def hfont(self, family, height_px, escapement):
-        key = (family, height_px, escapement)
+    def hfont(self, family, height_px, escapement, weight=400, italic=0):
+        key = (family, height_px, escapement, weight, italic)
         hf = self.hfonts.get(key)
         if not hf:
             hf = _gdi32.CreateFontW(
-                -abs(height_px), 0, escapement, 0, 400,
-                0, 0, 0, 1, 0, 0, 0, 0, family)
+                -abs(height_px), 0, escapement, 0, weight,
+                italic, 0, 0, 1, 0, 0, 0, 0, family)
             if not hf:
                 raise VectorFallback(
                     tr("CreateFont не удался для «{f}»").format(f=family))
@@ -385,9 +458,9 @@ def _draw_text(hdc, doc, page, k, page_h, fonts):
             for span in line["spans"]:
                 if span.get("alpha", 255) == 0:
                     continue  # невидимый текст (OCR-слои)
-                family = fonts.family_for_span(span["font"])
+                family, weight, italic = fonts.family_for_span(span["font"])
                 hpx = max(1, int(round(span["size"] * k)))
-                hf = fonts.hfont(family, hpx, esc)
+                hf = fonts.hfont(family, hpx, esc, weight, italic)
                 old = _gdi32.SelectObject(hdc, hf)
                 try:
                     _gdi32.SetTextColor(hdc, _colorref_int(span["color"]))

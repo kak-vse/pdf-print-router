@@ -275,7 +275,8 @@ _EN = {
     "StretchDIBits: ошибка вывода": "StretchDIBits: output error",
     "EndPage: ошибка драйвера": "EndPage: driver error",
     "отправлено на печать (GDI)": "sent to printer (GDI)",
-    "шрифт xref={xref} не загружается": "font xref={xref} failed to load",
+    "шрифт «{f}» не загружается и нет системной замены":
+        "font “{f}” failed to load and has no system substitute",
     "CreateFont не удался для «{f}»": "CreateFont failed for “{f}”",
     "повёрнутое изображение xref={xref}": "rotated image xref={xref}",
     "градиентная заливка (shading)": "gradient fill (shading)",
