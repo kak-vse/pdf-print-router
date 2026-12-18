@@ -192,11 +192,6 @@ _EN = {
     # ---- печать ----
     "Нет заданий для печати": "No jobs to print",
     "Не выбран принтер для заданий:\n": "No printer selected for jobs:\n",
-    "Найдите SumatraPDF.exe": "Locate SumatraPDF.exe",
-    "Для печати нужен SumatraPDF 3.2+\n"
-    "https://www.sumatrapdfreader.org/download-free-pdf-viewer":
-        "SumatraPDF 3.2+ is required for printing\n"
-        "https://www.sumatrapdfreader.org/download-free-pdf-viewer",
     "Печать…": "Printing…",
     "— отменено пользователем": "— cancelled by user",
     "ОШИБКА": "ERROR",

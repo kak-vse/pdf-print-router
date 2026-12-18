@@ -5,7 +5,6 @@ import os
 import sys
 
 DEFAULTS = {
-    "sumatra_path": "",
     "last_pdf_dir": "",
     # Язык интерфейса: "ru" | "en"
     "language": "ru",

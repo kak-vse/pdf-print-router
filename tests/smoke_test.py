@@ -119,20 +119,11 @@ assert abs(_t.ctm[0]) < 1e-6, _t.ctm          # cos(270°)=0 → контент 
 assert abs(_t.ctm[1] + 1.0) < 1e-6, _t.ctm    # sin(270°)=-1, масштаб ровно 1.0
 print("[ok] поворот контента в трансформации")
 
-# --- строка настроек Sumatra: запрет авто-поворота ---
-from app.printers import sumatra_settings_string  # noqa: E402
-_settings = sumatra_settings_string(job, "portrait")
-assert "disable-auto-rotation" in _settings
-assert "portrait" in _settings
-print("[ok] настройки Sumatra (disable-auto-rotation)")
-
 # --- копии: размножаются в самом PDF комплектами 1..N ---
 _cj = PrintJob(name="t", pages=[0, 1], paper="A4", paper_mm=(210.0, 297.0),
                printer="P", copies=3)
 _cp = build_job_pdfs(_src, _cj, _tmp, "copies")
 assert _cp[0][1] == 6, _cp            # 2 стр. × 3 копии
-_cs = sumatra_settings_string(_cj, "portrait")
-assert "3x" not in _cs and "copies" not in _cs, _cs   # драйверу — 1 копия
 # дуплекс: каждая копия добивается до чётного числа страниц
 _cd = PrintJob(name="t", pages=[0], paper="A4", paper_mm=(210.0, 297.0),
                copies=2, duplex="long")

@@ -19,7 +19,7 @@ from . import APP_NAME
 from .pdf_document import PdfDocument, STANDARD_PAPERS
 from .jobs import (PrintJob, auto_split, build_job_pdf, build_job_pdfs,
                    content_needs_rotation, sheet_landscape)
-from .printers import (list_printers, default_printer, find_sumatra, print_job,
+from .printers import (list_printers, default_printer,
                        job_to_manifest_entry, save_manifest,
                        get_printer_papers, printer_properties_dialog)
 from .settings import Settings
@@ -1339,24 +1339,10 @@ class MainWindow(QMainWindow):
                 self, APP_NAME,
                 tr("Не выбран принтер для заданий:\n") + "\n".join(no_printer))
             return None
-        sumatra = find_sumatra(self.settings.get("sumatra_path"))
-        if not sumatra:
-            path, _ = QFileDialog.getOpenFileName(
-                self, tr("Найдите SumatraPDF.exe"), r"C:\Program Files",
-                "SumatraPDF (SumatraPDF.exe)")
-            if not path:
-                QMessageBox.warning(
-                    self, APP_NAME,
-                    tr("Для печати нужен SumatraPDF 3.2+\n"
-                       "https://www.sumatrapdfreader.org/download-free-pdf-viewer"))
-                return None
-            self.settings.set("sumatra_path", path)
-            sumatra = path
-        return sumatra
+        return True
 
     def _run_print(self, jobs):
-        sumatra = self._check_ready(jobs)
-        if not sumatra:
+        if not self._check_ready(jobs):
             return
         log = []
         progress = QProgressDialog(tr("Печать…"), tr("Отмена"), 0, len(jobs), self)
@@ -1389,14 +1375,11 @@ class MainWindow(QMainWindow):
                             paper_mm=paper_mm,
                             doc_name=job.name,
                             devmode_base=job_devmode)
-                    elif orient == "landscape" or job_devmode \
-                            or job.color == "mono":
-                        # плоттер/рулон, задание со своими настройками
-                        # драйвера ИЛИ монохромная печать: через GDI с явным
-                        # DEVMODE — только так драйвер получает режим
-                        # «только чёрный тонер» (dmColor=MONOCHROME);
-                        # SumatraPDF «monochrome» — это лишь серый рендер,
-                        # драйвер остаётся цветным и собирает чёрный из CMYK
+                    else:
+                        # растровая печать через GDI с явным DEVMODE —
+                        # внешние программы (SumatraPDF) не нужны;
+                        # при монохроме драйвер получает dmColor=MONOCHROME
+                        # («только чёрный тонер»)
                         from .gdi_print import print_pdf_gdi
                         sw, sh = job.paper_mm
                         paper_mm = ((max(sw, sh), min(sw, sh))
@@ -1407,8 +1390,6 @@ class MainWindow(QMainWindow):
                             paper_mm=paper_mm,
                             doc_name=job.name,
                             devmode_base=job_devmode)
-                    else:
-                        ok, msg = print_job(sumatra, part_path, job, orient)
                     log.append(f"[{'OK' if ok else tr('ОШИБКА')}] {job.name}: {msg} "
                                f"({tr('{n} стр.').format(n=pages_out)}, {job.paper}, {orient})")
             except Exception as e:

@@ -252,7 +252,7 @@ def _draw_dib(hdc, page_w, page_h, w, h, data, bpp, palette, rop):
 
 def print_pdf_gdi(printer_name, pdf_path, job, paper_mm, dpi_max=300,
                   doc_name="PDF Print Router", devmode_base=None,
-                  icm_off=False, k_overlay=False):
+                  icm_off=False, k_overlay=False, output_file=None):
     """Печать PDF через GDI с явным DEVMODE.
 
     paper_mm — (ширина, длина) листа в мм, как подаётся в принтер
@@ -292,7 +292,8 @@ def print_pdf_gdi(printer_name, pdf_path, job, paper_mm, dpi_max=300,
 
             doc = pymupdf.open(pdf_path)
             try:
-                di = _DOCINFO(ctypes.sizeof(_DOCINFO), doc_name, None, None, 0)
+                di = _DOCINFO(ctypes.sizeof(_DOCINFO), doc_name, output_file,
+                              None, 0)
                 if _gdi32.StartDocW(hdc, ctypes.byref(di)) <= 0:
                     return False, tr("StartDoc: задание не создано")
                 try:

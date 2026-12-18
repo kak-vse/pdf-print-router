@@ -1,23 +1,15 @@
-"""Принтеры Windows и печать через SumatraPDF CLI."""
+"""Принтеры Windows: список, свойства драйвера, форматы бумаги."""
 
 import ctypes
 import ctypes.wintypes
 import json
 import os
-import shutil
 import subprocess
 import sys
 
 from .jobs import DUPLEX_TO_SUMATRA
 
 IS_WINDOWS = sys.platform.startswith("win")
-
-SUMATRA_CANDIDATES = [
-    os.environ.get("SUMATRA_PDF", ""),
-    r"C:\Program Files\SumatraPDF\SumatraPDF.exe",
-    r"C:\Program Files (x86)\SumatraPDF\SumatraPDF.exe",
-    os.path.expandvars(r"%LOCALAPPDATA%\SumatraPDF\SumatraPDF.exe"),
-]
 
 # Стандартные форматы для передачи в драйвер (имена Windows)
 WINDOWS_PAPER_NAMES = {
@@ -203,63 +195,6 @@ def default_printer():
         return win32print.GetDefaultPrinter()
     except Exception:
         return ""
-
-
-def find_sumatra(configured=None):
-    if configured and os.path.isfile(configured):
-        return configured
-    exe = shutil.which("SumatraPDF.exe") or shutil.which("sumatrapdf")
-    if exe:
-        return exe
-    for path in SUMATRA_CANDIDATES:
-        if path and os.path.isfile(path):
-            return path
-    return None
-
-
-def sumatra_settings_string(job, resolved_orientation):
-    parts = []
-    paper = WINDOWS_PAPER_NAMES.get(job.paper)
-    if paper:
-        parts.append(f"paper={paper}")
-    elif job.paper_mm and job.paper_mm[0] > 0 and job.paper_mm[1] > 0:
-        # Нестандартный/пользовательский формат — передаём размер напрямую
-        # (SumatraPDF 3.2+ понимает paper=<ширина>x<высота><единицы>).
-        w, h = job.paper_mm
-        parts.append(f"paper={w:g}x{h:g}mm")
-    # Страницы уже собраны точно под формат и повёрнуты как надо —
-    # запрещаем Sumatra её авто-поворот и масштабные сюрпризы.
-    parts.append("fit")
-    parts.append("disable-auto-rotation")
-    parts.append(resolved_orientation)
-    parts.append(DUPLEX_TO_SUMATRA[job.duplex])
-    # Копии размножены в самом PDF (build_job_pdf) комплектами 1..N —
-    # драйверу передаём одну копию, порядок «123, 123» гарантирован.
-    if job.color == "mono":
-        parts.append("monochrome")
-    elif job.color == "color":
-        parts.append("color")
-    return ",".join(parts)
-
-
-def print_job(sumatra_path, pdf_path, job, resolved_orientation, dry_run=False):
-    """Отправляет задание на печать. Возвращает (ok, сообщение)."""
-    from .i18n import tr
-    if not job.printer:
-        return False, tr("не выбран принтер")
-    cmd = [sumatra_path, "-print-to", job.printer,
-           "-print-settings", sumatra_settings_string(job, resolved_orientation),
-           "-silent", "-exit-on-print", pdf_path]
-    if dry_run:
-        return True, "dry-run: " + subprocess.list2cmdline(cmd)
-    try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-    except subprocess.TimeoutExpired:
-        return False, tr("таймаут (принтер не отвечает?)")
-    if res.returncode == 0:
-        return True, tr("отправлено на печать")
-    return False, tr("код {code}: {out}").format(
-        code=res.returncode, out=(res.stdout + res.stderr).strip())
 
 
 def job_to_manifest_entry(job, resolved_orientation, file_name):
