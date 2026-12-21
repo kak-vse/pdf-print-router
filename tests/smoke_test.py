@@ -165,9 +165,28 @@ assert _ps_to_family("ArialMT") == ("Arial", False, False)
 assert _ps_to_family("ABCDEF+CourierNewPSMT")[0] == "Courier New"
 assert _ps_to_family("Helvetica-Bold") == ("Arial", True, False)
 assert _ps_to_family("TimesNewRomanPSMT") == ("Times New Roman", False, False)
+# суффикс стиля через запятую: TimesNewRoman,Bold → семейство без «,Bold»
+assert _ps_to_family("TimesNewRoman,Bold") == ("Times New Roman", True, False)
+assert _ps_to_family("ABCDEF+TimesNewRoman,BoldItalic") == \
+    ("Times New Roman", True, True)
 assert "times new roman" in _system_font_families()
 assert "arial" in _system_font_families()
 print("[ok] подстановка системных шрифтов (PS-имя → семейство)")
+
+# --- детектор зеркального текста (CAD-матрицы с отражением) ---
+from app.vector_print import _has_mirrored_text  # noqa: E402
+_md = pymupdf.open()
+_mp = _md.new_page(width=595, height=842)
+_mp.insert_font(fontname="AR", fontfile=r"C:\Windows\Fonts\arial.ttf")
+_mp.insert_text((72, 100), "NORMAL", fontname="AR", fontsize=20)
+_mp.insert_text((400, 700), "VERT", fontname="AR", fontsize=20, rotate=90)
+_mp.insert_text((72, 400), "ROT180", fontname="AR", fontsize=20, rotate=180)
+assert not _has_mirrored_text(_mp)          # обычный/повёрнутый — не зеркальный
+_mp.insert_text((72, 200), "FLIP", fontname="AR", fontsize=20,
+                morph=(pymupdf.Point(72, 200), pymupdf.Matrix(1, -1)))
+assert _has_mirrored_text(_mp)              # отражённый — зеркальный
+_md.close()
+print("[ok] детектор зеркального текста")
 
 # --- автоцентрирование выключено: контент прижат к углу с полем ---
 from app.jobs import _scaled_transform  # noqa: E402

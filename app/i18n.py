@@ -274,6 +274,8 @@ _EN = {
         "font “{f}” failed to load and has no system substitute",
     "CreateFont не удался для «{f}»": "CreateFont failed for “{f}”",
     "повёрнутое изображение xref={xref}": "rotated image xref={xref}",
+    "зеркальный текст (матрица с отражением)":
+        "mirrored text (reflection matrix)",
     "градиентная заливка (shading)": "gradient fill (shading)",
     "шрифт «{f}» не найден среди ресурсов":
         "font “{f}” not found among resources",

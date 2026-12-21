@@ -142,7 +142,9 @@ def _ps_to_family(psname):
     low = n.lower()
     bold = "bold" in low
     italic = "italic" in low or "oblique" in low
-    base = n.split("-")[0]
+    # суффиксы стиля: через дефис (TimesNewRomanPS-BoldMT)
+    # и через запятую (TimesNewRoman,Bold / TimesNewRoman,BoldItalic)
+    base = re.split(r"[-,]", n, maxsplit=1)[0]
     for tok in ("PSMT", "PS", "MT"):
         base = base.replace(tok, "")
     base = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", base).strip()
@@ -480,7 +482,35 @@ def _draw_text(hdc, doc, page, k, page_h, fonts):
                     _gdi32.SelectObject(hdc, old)
 
 
+def _has_mirrored_text(page):
+    """True, если на странице есть зеркальный текст (матрица с отражением).
+
+    Так пишут CAD-экспорты (перевёрнутая FontMatrix/Tm): PyMuPDF отдаёт
+    origin и dir, но не факт отражения глифов, а GDI через ExtTextOutW
+    зеркалить текст не умеет. Признак: центр bbox спана лежит НЕ со стороны
+    верха глифов относительно базовой линии (у обычного текста проекция
+    на перпендикуляр к dir положительна, у зеркального — отрицательна).
+    """
+    for block in page.get_text("rawdict")["blocks"]:
+        for line in block.get("lines", []):
+            dx, dy = line["dir"]
+            ax, ay = dy, -dx  # единица в сторону верха глифов
+            for span in line["spans"]:
+                if span.get("alpha", 255) == 0:
+                    continue
+                ox, oy = span["origin"]
+                bb = span["bbox"]
+                cx = (bb[0] + bb[2]) / 2.0
+                cy = (bb[1] + bb[3]) / 2.0
+                proj = (cx - ox) * ax + (cy - oy) * ay
+                if proj < -0.5:
+                    return True
+    return False
+
+
 def _draw_page_vector(hdc, doc, page, page_w, page_h, fonts):
+    if _has_mirrored_text(page):
+        raise VectorFallback(tr("зеркальный текст (матрица с отражением)"))
     k = page_w / float(page.rect.width)
     _draw_images(hdc, doc, page, k, page_h)
     _draw_paths(hdc, page, k, page_h)
