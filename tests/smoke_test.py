@@ -363,4 +363,32 @@ assert win.document is None and win.page_list.count() == 0
 assert win.windowTitle() == "PDF Print Router"
 print("[ok] последняя вкладка закрыта, окно очищено")
 
+# --- привью печати: окно строится, EMF-рендер не белый ---
+if TEST_PDF:
+    from PySide6.QtPrintSupport import QPrinterInfo  # noqa: E402
+    from app.print_preview import PrintPreviewDialog, ZOOM_STEPS  # noqa: E402
+
+    _prn = QPrinterInfo.defaultPrinterName()
+    if _prn:
+        _pj = PrintJob(name="pv", pages=[0], printer=_prn,
+                       paper_mm=(210.0, 297.0), orientation="auto",
+                       vector_print=True)
+        _dlg = PrintPreviewDialog(None, TEST_PDF, _pj)
+        assert len(_dlg._pages) >= 1, "привью: нет страниц"
+        _pm = _dlg._canvas.pixmap()
+        assert not _pm.isNull(), "привью: пустой pixmap"
+        from PySide6.QtGui import QImage as _QImage  # noqa: E402
+        _img = _pm.toImage().convertToFormat(_QImage.Format_RGB888)
+        import numpy as _np  # noqa: E402
+        _bits = _np.frombuffer(_img.constBits(), dtype=_np.uint8,
+                               count=_img.sizeInBytes())
+        assert int(_bits.min()) < 200, "привью: страница полностью белая"
+        _dlg._zoom_idx = len(ZOOM_STEPS) - 1
+        _dlg._show_page()
+        assert not _dlg._canvas.pixmap().isNull()
+        _dlg.close()
+        print("[ok] привью печати: страницы рендерятся, зум работает")
+    else:
+        print("[skip] привью печати: нет принтера по умолчанию")
+
 print("ВСЕ ПРОВЕРКИ ПРОШЛИ")

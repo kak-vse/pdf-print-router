@@ -872,6 +872,7 @@ class MainWindow(QMainWindow):
         self._job_buttons = []
         for text, slot in (("Печать всех заданий", self.print_all),
                            ("Печать выбранного", self.print_selected),
+                           ("Привью печати", self.preview_selected),
                            ("Экспорт заданий…", self.export_jobs),
                            ("Удалить задание", self.delete_selected_job),
                            ("Очистить всё", self.clear_jobs)):
@@ -1421,6 +1422,17 @@ class MainWindow(QMainWindow):
 
     def print_selected(self):
         self._run_print(self.selected_jobs())
+
+    def preview_selected(self):
+        """Привью печати: как фактически напечатается лист (отдельное окно)."""
+        jobs = self.selected_jobs()
+        if self.document is None or not jobs:
+            QMessageBox.information(self, APP_NAME,
+                                    tr("Выберите задание для привью"))
+            return
+        from .print_preview import PrintPreviewDialog
+        dlg = PrintPreviewDialog(self, self.document.path, jobs[0])
+        dlg.exec()
 
     def export_jobs(self):
         """Экспорт: PDF заданий + print_manifest.json (совместим с print_windows.py)."""

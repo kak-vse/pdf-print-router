@@ -20,3 +20,4 @@ tests/*.ps
 # Локальные настройки
 *.log
 tests/book4.pdf
+tests/book3.pdf

@@ -31,6 +31,65 @@ _winspool = ctypes.WinDLL("winspool.drv")
 _gdi32 = ctypes.WinDLL("gdi32")
 _kernel32 = ctypes.WinDLL("kernel32")
 
+# GDI-хендлы 64-битные: без restype=c_void_p ctypes урезает их до int32,
+# из-за чего на части систем HDC/HENHMETAFILE/HFONT «бьются» и вызовы молча
+# возвращают 0 (например, белый лист при проигрывании EMF).
+# Симметрично: функциям, принимающим хендлы, нужен argtypes c_void_p —
+# иначе полный 64-битный хендл не влезает в конверсию по умолчанию
+# (OverflowError: int too long to convert).
+_vp = ctypes.c_void_p
+_ci = ctypes.c_int
+_cu = ctypes.c_uint
+_ws = ctypes.c_wchar_p
+_GDI_SIGS = {
+    "CreateDCW":        ([_ws, _ws, _ws, _vp], _vp),
+    "CreateEnhMetaFileW": ([_vp, _ws, _vp, _ws], _vp),
+    "CloseEnhMetaFile": ([_vp], _vp),
+    "PlayEnhMetaFile":  ([_vp, _vp, _vp], _ci),
+    "DeleteEnhMetaFile": ([_vp], _ci),
+    "CreateFontW":      ([_ci] * 5 + [_cu] * 8 + [_ws], _vp),
+    "CreateSolidBrush": ([_cu], _vp),
+    "ExtCreatePen":     ([_cu, _cu, _vp, _cu, _vp], _vp),
+    "GetStockObject":   ([_ci], _vp),
+    "SelectObject":     ([_vp, _vp], _vp),
+    "DeleteObject":     ([_vp], _ci),
+    "DeleteDC":         ([_vp], _ci),
+    "SaveDC":           ([_vp], _ci),
+    "RestoreDC":        ([_vp, _ci], _ci),
+    "GetDeviceCaps":    ([_vp, _ci], _ci),
+    "StartDocW":        ([_vp, _vp], _ci),
+    "EndDoc":           ([_vp], _ci),
+    "AbortDoc":         ([_vp], _ci),
+    "StartPage":        ([_vp], _ci),
+    "EndPage":          ([_vp], _ci),
+    "BeginPath":        ([_vp], _ci),
+    "EndPath":          ([_vp], _ci),
+    "CloseFigure":      ([_vp], _ci),
+    "FillPath":         ([_vp], _ci),
+    "StrokePath":       ([_vp], _ci),
+    "StrokeAndFillPath": ([_vp], _ci),
+    "SetBkMode":        ([_vp, _ci], _ci),
+    "SetPolyFillMode":  ([_vp, _ci], _ci),
+    "SetTextAlign":     ([_vp, _cu], _cu),
+    "SetTextColor":     ([_vp, _cu], _cu),
+    "SetGraphicsMode":  ([_vp, _ci], _ci),
+    "SetWorldTransform": ([_vp, _vp], _ci),
+    "ModifyWorldTransform": ([_vp, _vp, _cu], _ci),
+    "IntersectClipRect": ([_vp, _ci, _ci, _ci, _ci], _ci),
+    "MoveToEx":         ([_vp, _ci, _ci, _vp], _ci),
+    "LineTo":           ([_vp, _ci, _ci], _ci),
+    "PolyBezierTo":     ([_vp, _vp, _cu], _ci),
+    "Rectangle":        ([_vp, _ci, _ci, _ci, _ci], _ci),
+    "ExtTextOutW":      ([_vp, _ci, _ci, _cu, _vp, _ws, _cu, _vp], _ci),
+    "StretchDIBits":    ([_vp, _ci, _ci, _ci, _ci, _ci, _ci, _ci, _ci,
+                          _vp, _vp, _cu, _cu], _ci),
+}
+for _fn, (_args, _res) in _GDI_SIGS.items():
+    _f = getattr(_gdi32, _fn)
+    _f.argtypes = _args
+    _f.restype = _res
+_winspool.ClosePrinter.argtypes = [_vp]
+
 # GetDeviceCaps
 _LOGPIXELSX = 88
 _LOGPIXELSY = 90
@@ -456,7 +515,9 @@ def _draw_text(hdc, doc, page, k, page_h, fonts):
     for block in page.get_text("rawdict")["blocks"]:
         for line in block.get("lines", []):
             dx, dy = line["dir"]
-            esc = int(round(math.degrees(math.atan2(dy, dx)) * 10))
+            # PyMuPDF dir — в системе «Y вниз»; GDI escapement отсчитывает
+            # угол против часовой, т.е. в системе «Y вверх» → знак минус
+            esc = int(round(math.degrees(math.atan2(-dy, dx)) * 10))
             for span in line["spans"]:
                 if span.get("alpha", 255) == 0:
                     continue  # невидимый текст (OCR-слои)
@@ -517,6 +578,70 @@ def _draw_page_vector(hdc, doc, page, page_w, page_h, fonts):
     _draw_text(hdc, doc, page, k, page_h, fonts)
 
 
+def _setup_printer_dc(printer_name, paper_mm, job, devmode_base=None):
+    """DC принтера с DEVMODE задания.
+
+    Возвращает (hdc, page_w, page_h, h_printer). При ошибке hdc=0 —
+    ресурсы уже освобождены. Вызывающий закрывает: DeleteDC(hdc),
+    ClosePrinter(h_printer).
+    """
+    h_printer = _open_printer(printer_name)
+    try:
+        if devmode_base:
+            buf = ctypes.create_string_buffer(bytes(devmode_base),
+                                              len(devmode_base))
+        else:
+            buf = _get_devmode(h_printer, printer_name)
+        forms = get_printer_forms(printer_name)
+        form_id = _find_form_id(forms, paper_mm[0], paper_mm[1])
+        _patch_devmode(buf, form_id, paper_mm, 1,
+                       job.duplex, None if job.color == "auto" else job.color)
+        hdc = _gdi32.CreateDCW("WINSPOOL", printer_name, None, buf)
+        if not hdc:
+            _winspool.ClosePrinter(h_printer)
+            return 0, 0, 0, 0
+        page_w = _gdi32.GetDeviceCaps(hdc, _HORZRES)
+        page_h = _gdi32.GetDeviceCaps(hdc, _VERTRES)
+        if page_w <= 0 or page_h <= 0:
+            _gdi32.DeleteDC(hdc)
+            _winspool.ClosePrinter(h_printer)
+            return 0, 0, 0, 0
+        return hdc, page_w, page_h, h_printer
+    except Exception:
+        _winspool.ClosePrinter(h_printer)
+        raise
+
+
+class _RECT(ctypes.Structure):
+    _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
+                ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+
+def draw_page_emf(hdc, doc, page, page_w, page_h, paper_mm, fonts):
+    """Рисует страницу в EMF точно так же, как при печати.
+
+    Шрифты должны быть зарегистрированы (fonts.register_page_fonts) и
+    оставаться загруженными всё время жизни EMF — при проигрывании
+    GDI разрешает логические шрифты заново.
+    Возвращает (henf, ошибка_или_None); henf=0 — страница не
+    воспроизводится векторно (при печати уйдёт в растр по той же
+    причине). Дескриптор освобождает вызывающий (DeleteEnhMetaFile).
+    """
+    rc = _RECT(0, 0, int(round(paper_mm[0] * 100)),
+               int(round(paper_mm[1] * 100)))
+    hdc_emf = _gdi32.CreateEnhMetaFileW(hdc, None, ctypes.byref(rc), None)
+    if not hdc_emf:
+        return 0, tr("CreateEnhMetaFile: ошибка")
+    try:
+        _draw_page_vector(hdc_emf, doc, page, page_w, page_h, fonts)
+    except VectorFallback as e:
+        henf = _gdi32.CloseEnhMetaFile(hdc_emf)
+        if henf:
+            _gdi32.DeleteEnhMetaFile(henf)
+        return 0, str(e)
+    return _gdi32.CloseEnhMetaFile(hdc_emf), None
+
+
 def print_pdf_vector(printer_name, pdf_path, job, paper_mm, dpi_max=300,
                      doc_name="PDF Print Router", devmode_base=None,
                      output_file=None):
@@ -529,29 +654,14 @@ def print_pdf_vector(printer_name, pdf_path, job, paper_mm, dpi_max=300,
     import pymupdf
 
     warnings = []
-    h_printer = _open_printer(printer_name)
     fonts = None
     tmpdir = tempfile.mkdtemp(prefix="pdfprint_fonts_")
+    hdc, page_w, page_h, h_printer = _setup_printer_dc(
+        printer_name, paper_mm, job, devmode_base)
+    if not hdc:
+        return False, tr("CreateDCW: драйвер отклонил настройки бумаги")
     try:
-        if devmode_base:
-            buf = ctypes.create_string_buffer(bytes(devmode_base),
-                                              len(devmode_base))
-        else:
-            buf = _get_devmode(h_printer, printer_name)
-        forms = get_printer_forms(printer_name)
-        form_id = _find_form_id(forms, paper_mm[0], paper_mm[1])
-        _patch_devmode(buf, form_id, paper_mm, 1,
-                       job.duplex, None if job.color == "auto" else job.color)
-
-        hdc = _gdi32.CreateDCW("WINSPOOL", printer_name, None, buf)
-        if not hdc:
-            return False, tr("CreateDCW: драйвер отклонил настройки бумаги")
         try:
-            page_w = _gdi32.GetDeviceCaps(hdc, _HORZRES)
-            page_h = _gdi32.GetDeviceCaps(hdc, _VERTRES)
-            if page_w <= 0 or page_h <= 0:
-                return False, tr("драйвер вернул некорректные параметры страницы")
-
             doc = pymupdf.open(pdf_path)
             fonts = _FontCache(doc, tmpdir)
             try:
