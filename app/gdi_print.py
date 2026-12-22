@@ -21,6 +21,70 @@ from .i18n import tr
 _winspool = ctypes.WinDLL("winspool.drv")
 _gdi32 = ctypes.WinDLL("gdi32")
 
+# GDI-хендлы 64-битные: без restype=c_void_p ctypes урезает их до int32,
+# из-за чего на части систем HDC/HENHMETAFILE/HFONT «бьются» и вызовы молча
+# возвращают 0 (например, белый лист при проигрывании EMF).
+# Симметрично: функциям, принимающим хендлы, нужен argtypes c_void_p —
+# иначе полный 64-битный хендл не влезает в конверсию по умолчанию
+# (OverflowError: int too long to convert).
+# ВАЖНО: ctypes.WinDLL(...) НЕ кэшируется между модулями — у каждого свой
+# экземпляр gdi32 со своими сигнатурами. Поэтому таблица живёт здесь,
+# в базовом модуле, а vector_print/print_preview импортируют готовый
+# _gdi32 отсюда (иначе _draw_dib получал полный хендл через экземпляр
+# без сигнатур — та самая ошибка «argument 1: OverflowError»).
+_vp = ctypes.c_void_p
+_ci = ctypes.c_int
+_cu = ctypes.c_uint
+_ws = ctypes.c_wchar_p
+_GDI_SIGS = {
+    "CreateDCW":        ([_ws, _ws, _ws, _vp], _vp),
+    "CreateEnhMetaFileW": ([_vp, _ws, _vp, _ws], _vp),
+    "CloseEnhMetaFile": ([_vp], _vp),
+    "PlayEnhMetaFile":  ([_vp, _vp, _vp], _ci),
+    "DeleteEnhMetaFile": ([_vp], _ci),
+    "CreateFontW":      ([_ci] * 5 + [_cu] * 8 + [_ws], _vp),
+    "CreateSolidBrush": ([_cu], _vp),
+    "ExtCreatePen":     ([_cu, _cu, _vp, _cu, _vp], _vp),
+    "GetStockObject":   ([_ci], _vp),
+    "SelectObject":     ([_vp, _vp], _vp),
+    "DeleteObject":     ([_vp], _ci),
+    "DeleteDC":         ([_vp], _ci),
+    "SaveDC":           ([_vp], _ci),
+    "RestoreDC":        ([_vp, _ci], _ci),
+    "GetDeviceCaps":    ([_vp, _ci], _ci),
+    "StartDocW":        ([_vp, _vp], _ci),
+    "EndDoc":           ([_vp], _ci),
+    "AbortDoc":         ([_vp], _ci),
+    "StartPage":        ([_vp], _ci),
+    "EndPage":          ([_vp], _ci),
+    "BeginPath":        ([_vp], _ci),
+    "EndPath":          ([_vp], _ci),
+    "CloseFigure":      ([_vp], _ci),
+    "FillPath":         ([_vp], _ci),
+    "StrokePath":       ([_vp], _ci),
+    "StrokeAndFillPath": ([_vp], _ci),
+    "SetBkMode":        ([_vp, _ci], _ci),
+    "SetPolyFillMode":  ([_vp, _ci], _ci),
+    "SetTextAlign":     ([_vp, _cu], _cu),
+    "SetTextColor":     ([_vp, _cu], _cu),
+    "SetGraphicsMode":  ([_vp, _ci], _ci),
+    "SetWorldTransform": ([_vp, _vp], _ci),
+    "ModifyWorldTransform": ([_vp, _vp, _cu], _ci),
+    "IntersectClipRect": ([_vp, _ci, _ci, _ci, _ci], _ci),
+    "MoveToEx":         ([_vp, _ci, _ci, _vp], _ci),
+    "LineTo":           ([_vp, _ci, _ci], _ci),
+    "PolyBezierTo":     ([_vp, _vp, _cu], _ci),
+    "Rectangle":        ([_vp, _ci, _ci, _ci, _ci], _ci),
+    "ExtTextOutW":      ([_vp, _ci, _ci, _cu, _vp, _ws, _cu, _vp], _ci),
+    "StretchDIBits":    ([_vp, _ci, _ci, _ci, _ci, _ci, _ci, _ci, _ci,
+                          _vp, _vp, _cu, _cu], _ci),
+}
+for _fn, (_args, _res) in _GDI_SIGS.items():
+    _f = getattr(_gdi32, _fn)
+    _f.argtypes = _args
+    _f.restype = _res
+_winspool.ClosePrinter.argtypes = [_vp]
+
 # Поля DEVMODE (биты dmFields)
 _DM_ORIENTATION = 0x00000001
 _DM_PAPERSIZE = 0x00000002
