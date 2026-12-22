@@ -290,37 +290,72 @@ def _pt(origin):
         getattr(origin, "y", None) if hasattr(origin, "y") else origin[1]
 
 
-def _draw_images(hdc, doc, page, k, page_h):
-    for info in page.get_images(full=True):
-        xref, smask = info[0], info[1]
-        for entry in page.get_image_rects(xref, transform=True):
-            rect = entry[0]
-            mat = entry[1] if len(entry) > 1 else None
-            if mat is not None and (abs(mat.b) > 1e-6 or abs(mat.c) > 1e-6):
-                raise VectorFallback(
-                    tr("повёрнутое изображение xref={xref}").format(xref=xref))
-            pix = __import__("pymupdf").Pixmap(doc, xref)
-            if pix.colorspace is None or pix.colorspace.n != 3:
-                # CMYK, оттенки серого, палитры → в RGB
-                pix = __import__("pymupdf").Pixmap(
-                    __import__("pymupdf").csRGB, pix)
-            if smask:
-                mask = __import__("pymupdf").Pixmap(doc, smask)
-                pix = __import__("pymupdf").Pixmap(pix, mask)
-            img = np.frombuffer(pix.samples, dtype=np.uint8)
-            img = img.reshape(pix.height, pix.width, pix.n)
-            if pix.n == 4:  # прозрачность — на белый фон
-                rgb = img[:, :, :3].astype(np.float32)
-                a = img[:, :, 3:4].astype(np.float32) / 255.0
-                img = (rgb * a + 255.0 * (1.0 - a)).astype(np.uint8)
-            else:
-                img = img[:, :, :3]
-            data = _rgb_to_bgr_bytes_np(img)
-            x0 = int(round(rect.x0 * k))
-            y0 = int(round(rect.y0 * k))
-            w = max(1, int(round(rect.width * k)))
-            h = max(1, int(round(rect.height * k)))
-            _stretch(hdc, x0, y0, w, h, pix.width, pix.height, data)
+def _draw_image(hdc, doc, xref, smask, rect, k, clip=None):
+    """Одно изображение в rect (Pt, y-down). clip — pymupdf.Rect или None:
+    видимая часть изображения (клип `re W n` из контент-стрима)."""
+    pix = __import__("pymupdf").Pixmap(doc, xref)
+    if pix.colorspace is None or pix.colorspace.n != 3:
+        # CMYK, оттенки серого, палитры → в RGB
+        pix = __import__("pymupdf").Pixmap(
+            __import__("pymupdf").csRGB, pix)
+    if smask:
+        mask = __import__("pymupdf").Pixmap(doc, smask)
+        pix = __import__("pymupdf").Pixmap(pix, mask)
+    img = np.frombuffer(pix.samples, dtype=np.uint8)
+    img = img.reshape(pix.height, pix.width, pix.n)
+    if pix.n == 4:  # прозрачность — на белый фон
+        rgb = img[:, :, :3].astype(np.float32)
+        a = img[:, :, 3:4].astype(np.float32) / 255.0
+        img = (rgb * a + 255.0 * (1.0 - a)).astype(np.uint8)
+    else:
+        img = img[:, :, :3]
+    data = _rgb_to_bgr_bytes_np(img)
+    x0 = int(round(rect.x0 * k))
+    y0 = int(round(rect.y0 * k))
+    w = max(1, int(round(rect.width * k)))
+    h = max(1, int(round(rect.height * k)))
+    if clip is not None:
+        # видимая часть: источник обрезается пропорционально клипу
+        cl = clip & rect
+        if cl.is_empty:
+            return
+        # клип, покрывающий почти весь кадр, — не клип
+        # (защита от ложных срабатываний парсера контент-стрима)
+        if cl.get_area() >= 0.99 * rect.get_area():
+            cl = None
+    else:
+        cl = None
+    if cl is not None:
+        sx0 = int(round((cl.x0 - rect.x0) / rect.width * pix.width))
+        sy0 = int(round((cl.y0 - rect.y0) / rect.height * pix.height))
+        sw = max(1, int(round(cl.width / rect.width * pix.width)))
+        sh = max(1, int(round(cl.height / rect.height * pix.height)))
+        x0 = int(round(cl.x0 * k))
+        y0 = int(round(cl.y0 * k))
+        w = max(1, int(round(cl.width * k)))
+        h = max(1, int(round(cl.height * k)))
+        # обрезка источника: рисуем подпрямоугольник данных
+        sx0 = max(0, min(sx0, pix.width - 1))
+        sy0 = max(0, min(sy0, pix.height - 1))
+        sw = min(sw, pix.width - sx0)
+        sh = min(sh, pix.height - sy0)
+        data = _crop_bgr(data, pix.width, pix.height, sx0, sy0, sw, sh)
+    else:
+        sx0 = sy0 = 0
+        sw, sh = pix.width, pix.height
+    _stretch(hdc, x0, y0, w, h, sw, sh, data)
+
+
+def _crop_bgr(data, width, height, x0, y0, w, h):
+    """Вырезает подпрямоугольник из BGR24-байтов (строки по 4 байта)."""
+    import numpy as _np
+    row = (width * 3 + 3) & ~3
+    a = _np.frombuffer(data, dtype=_np.uint8).reshape(height, row)
+    sub = a[y0:y0 + h, x0 * 3:(x0 + w) * 3]
+    out_row = (w * 3 + 3) & ~3
+    out = _np.zeros((h, out_row), dtype=_np.uint8)
+    out[:, :w * 3] = sub
+    return out.tobytes()
 
 
 def _rgb_to_bgr_bytes_np(img):
@@ -371,122 +406,145 @@ def _parse_dashes(dashes_str, k):
         return None
 
 
-def _draw_paths(hdc, page, k, page_h):
-    for d in page.get_drawings():
-        dtype = d["type"]
-        if dtype == "gs":
-            raise VectorFallback(tr("градиентная заливка (shading)"))
-        saved = _gdi32.SaveDC(hdc)
-        hpen = hbrush = 0
-        try:
-            sc = d.get("scissor")
-            if sc is not None:
-                _gdi32.IntersectClipRect(
-                    hdc,
-                    int(sc.x0 * k), int(sc.y0 * k),
-                    int(sc.x1 * k) + 1, int(sc.y1 * k) + 1)
-            if "s" in dtype:
-                width_px = max(1, int(round(d.get("width", 1.0) * k)))
-                dashes = _parse_dashes(d.get("dashes") or "", k)
-                hpen = _make_pen(_colorref(d["color"] or (0, 0, 0)),
-                                 width_px, dashes,
-                                 d.get("lineCap", 0), d.get("lineJoin", 0))
-                _gdi32.SelectObject(hdc, hpen)
-            else:
-                _gdi32.SelectObject(hdc,
-                                    _gdi32.GetStockObject(_NULL_PEN))
-            if "f" in dtype:
-                hbrush = _gdi32.CreateSolidBrush(
-                    _colorref(d["fill"] or (0, 0, 0)))
-                _gdi32.SelectObject(hdc, hbrush)
-            else:
-                _gdi32.SelectObject(hdc,
-                                    _gdi32.GetStockObject(_NULL_BRUSH))
-            _gdi32.SetPolyFillMode(
-                hdc, _ALTERNATE if d.get("even_odd") else _WINDING)
+def _draw_path(hdc, d, k):
+    """Один векторный рисунок (get_drawings item).
 
-            _gdi32.BeginPath(hdc)
-            for item in d["items"]:
-                op = item[0]
-                if op == "l":
-                    p1, p2 = item[1], item[2]
+    Соседние сегменты 'l'/'c', начинающиеся в текущей точке пера,
+    продолжают контур (LineTo без MoveTo) — иначе каждый сегмент
+    становится отдельным субконтуром нулевой площади и заливка
+    (FillPath) не срабатывает: полигоны вроде стрелок остаются пустыми.
+    """
+    dtype = d["type"]
+    if dtype == "gs":
+        raise VectorFallback(tr("градиентная заливка (shading)"))
+    saved = _gdi32.SaveDC(hdc)
+    hpen = hbrush = 0
+    try:
+        sc = d.get("scissor")
+        if sc is not None:
+            _gdi32.IntersectClipRect(
+                hdc,
+                int(sc.x0 * k), int(sc.y0 * k),
+                int(sc.x1 * k) + 1, int(sc.y1 * k) + 1)
+        if "s" in dtype:
+            width_px = max(1, int(round(d.get("width", 1.0) * k)))
+            dashes = _parse_dashes(d.get("dashes") or "", k)
+            hpen = _make_pen(_colorref(d["color"] or (0, 0, 0)),
+                             width_px, dashes,
+                             d.get("lineCap", 0), d.get("lineJoin", 0))
+            _gdi32.SelectObject(hdc, hpen)
+        else:
+            _gdi32.SelectObject(hdc,
+                                _gdi32.GetStockObject(_NULL_PEN))
+        if "f" in dtype:
+            hbrush = _gdi32.CreateSolidBrush(
+                _colorref(d["fill"] or (0, 0, 0)))
+            _gdi32.SelectObject(hdc, hbrush)
+        else:
+            _gdi32.SelectObject(hdc,
+                                _gdi32.GetStockObject(_NULL_BRUSH))
+        _gdi32.SetPolyFillMode(
+            hdc, _ALTERNATE if d.get("even_odd") else _WINDING)
+
+        _gdi32.BeginPath(hdc)
+        cur = None  # текущая точка пера (pt)
+        for item in d["items"]:
+            op = item[0]
+            if op == "l":
+                p1, p2 = item[1], item[2]
+                if cur is None or abs(p1.x - cur[0]) > 0.05 \
+                        or abs(p1.y - cur[1]) > 0.05:
                     _gdi32.MoveToEx(hdc, int(round(p1.x * k)),
                                     int(round(p1.y * k)), None)
-                    _gdi32.LineTo(hdc, int(round(p2.x * k)),
-                                  int(round(p2.y * k)))
-                elif op == "c":
-                    bp = (_POINT * 3)()
-                    _gdi32.MoveToEx(hdc, int(round(item[1].x * k)),
-                                    int(round(item[1].y * k)), None)
-                    for i, p in enumerate(item[2:5]):
-                        bp[i].x = int(round(p.x * k))
-                        bp[i].y = int(round(p.y * k))
-                    _gdi32.PolyBezierTo(hdc, bp, 3)
-                elif op == "re":
-                    r = item[1]
-                    _gdi32.Rectangle(
-                        hdc,
-                        int(round(r.x0 * k)), int(round(r.y0 * k)),
-                        int(round(r.x1 * k)), int(round(r.y1 * k)))
-                elif op == "qu":
-                    q = item[1]
-                    pts = [q.ul, q.ur, q.lr, q.ll]
-                    _gdi32.MoveToEx(hdc, int(round(pts[0].x * k)),
-                                    int(round(pts[0].y * k)), None)
-                    for p in pts[1:] + [pts[0]]:
-                        _gdi32.LineTo(hdc, int(round(p.x * k)),
-                                      int(round(p.y * k)))
-            if d.get("closePath"):
-                _gdi32.CloseFigure(hdc)
-            _gdi32.EndPath(hdc)
+                _gdi32.LineTo(hdc, int(round(p2.x * k)),
+                              int(round(p2.y * k)))
+                cur = (p2.x, p2.y)
+            elif op == "c":
+                p1 = item[1]
+                if cur is None or abs(p1.x - cur[0]) > 0.05 \
+                        or abs(p1.y - cur[1]) > 0.05:
+                    _gdi32.MoveToEx(hdc, int(round(p1.x * k)),
+                                    int(round(p1.y * k)), None)
+                bp = (_POINT * 3)()
+                for i, p in enumerate(item[2:5]):
+                    bp[i].x = int(round(p.x * k))
+                    bp[i].y = int(round(p.y * k))
+                _gdi32.PolyBezierTo(hdc, bp, 3)
+                last = item[4]
+                cur = (last.x, last.y)
+            elif op == "re":
+                r = item[1]
+                _gdi32.Rectangle(
+                    hdc,
+                    int(round(r.x0 * k)), int(round(r.y0 * k)),
+                    int(round(r.x1 * k)), int(round(r.y1 * k)))
+                cur = None  # Rectangle — свой субконтур
+            elif op == "qu":
+                q = item[1]
+                pts = [q.ul, q.ur, q.lr, q.ll]
+                _gdi32.MoveToEx(hdc, int(round(pts[0].x * k)),
+                                int(round(pts[0].y * k)), None)
+                for p in pts[1:] + [pts[0]]:
+                    _gdi32.LineTo(hdc, int(round(p.x * k)),
+                                  int(round(p.y * k)))
+                cur = (pts[0].x, pts[0].y)
+        if d.get("closePath"):
+            _gdi32.CloseFigure(hdc)
+        _gdi32.EndPath(hdc)
 
-            if dtype == "f":
-                _gdi32.FillPath(hdc)
-            elif dtype == "s":
-                _gdi32.StrokePath(hdc)
-            else:
-                _gdi32.StrokeAndFillPath(hdc)
-        finally:
-            _gdi32.RestoreDC(hdc, -1)
-        if hpen:
-            _gdi32.DeleteObject(hpen)
-        if hbrush:
-            _gdi32.DeleteObject(hbrush)
+        if dtype == "f":
+            _gdi32.FillPath(hdc)
+        elif dtype == "s":
+            _gdi32.StrokePath(hdc)
+        else:
+            _gdi32.StrokeAndFillPath(hdc)
+    finally:
+        _gdi32.RestoreDC(hdc, -1)
+    if hpen:
+        _gdi32.DeleteObject(hpen)
+    if hbrush:
+        _gdi32.DeleteObject(hbrush)
 
 
-def _draw_text(hdc, doc, page, k, page_h, fonts):
-    fonts.register_page_fonts(page)
-    _gdi32.SetBkMode(hdc, _TRANSPARENT)
-    _gdi32.SetTextAlign(hdc, _TA_BASELINE_LEFT)
+def _iter_text_lines(page):
+    """Строки текста страницы (rawdict) в порядке следования."""
     for block in page.get_text("rawdict")["blocks"]:
         for line in block.get("lines", []):
-            dx, dy = line["dir"]
-            # PyMuPDF dir — в системе «Y вниз»; GDI escapement отсчитывает
-            # угол против часовой, т.е. в системе «Y вверх» → знак минус
-            esc = int(round(math.degrees(math.atan2(-dy, dx)) * 10))
-            for span in line["spans"]:
-                if span.get("alpha", 255) == 0:
-                    continue  # невидимый текст (OCR-слои)
-                family, weight, italic = fonts.family_for_span(span["font"])
-                hpx = max(1, int(round(span["size"] * k)))
-                hf = fonts.hfont(family, hpx, esc, weight, italic)
-                old = _gdi32.SelectObject(hdc, hf)
-                try:
-                    _gdi32.SetTextColor(hdc, _colorref_int(span["color"]))
-                    for ch in span["chars"]:
-                        c = ch["c"] if isinstance(ch, dict) else ch[0]
-                        if not c or c == "\x00":
-                            continue
-                        origin = (ch["origin"] if isinstance(ch, dict)
-                                  else ch[2])
-                        ox, oy = _pt(origin)
-                        _gdi32.ExtTextOutW(
-                            hdc,
-                            int(round(ox * k)),
-                            int(round(oy * k)),
-                            0, None, c, len(c), None)
-                finally:
-                    _gdi32.SelectObject(hdc, old)
+            yield line
+
+
+def _draw_text_lines(hdc, doc, lines, k, fonts):
+    """Рисует заданные строки текста (line dicts из rawdict)."""
+    _gdi32.SetBkMode(hdc, _TRANSPARENT)
+    _gdi32.SetTextAlign(hdc, _TA_BASELINE_LEFT)
+    for line in lines:
+        dx, dy = line["dir"]
+        # PyMuPDF dir — в системе «Y вниз»; GDI escapement отсчитывает
+        # угол против часовой, т.е. в системе «Y вверх» → знак минус
+        esc = int(round(math.degrees(math.atan2(-dy, dx)) * 10))
+        for span in line["spans"]:
+            if span.get("alpha", 255) == 0:
+                continue  # невидимый текст (OCR-слои)
+            family, weight, italic = fonts.family_for_span(span["font"])
+            hpx = max(1, int(round(span["size"] * k)))
+            hf = fonts.hfont(family, hpx, esc, weight, italic)
+            old = _gdi32.SelectObject(hdc, hf)
+            try:
+                _gdi32.SetTextColor(hdc, _colorref_int(span["color"]))
+                for ch in span["chars"]:
+                    c = ch["c"] if isinstance(ch, dict) else ch[0]
+                    if not c or c == "\x00":
+                        continue
+                    origin = (ch["origin"] if isinstance(ch, dict)
+                              else ch[2])
+                    ox, oy = _pt(origin)
+                    _gdi32.ExtTextOutW(
+                        hdc,
+                        int(round(ox * k)),
+                        int(round(oy * k)),
+                        0, None, c, len(c), None)
+            finally:
+                _gdi32.SelectObject(hdc, old)
 
 
 def _has_mirrored_text(page):
@@ -515,13 +573,256 @@ def _has_mirrored_text(page):
     return False
 
 
+def _parse_image_clips(doc, page):
+    """Клипы изображений из контент-стрима: {xref: pymupdf.Rect}.
+
+    Мини-интерпретатор: отслеживает q/Q, cm, re W n и Do. Так
+    генераторы отчётов обрезают фото (re W n перед Do) — без клипа
+    изображение печатается целиком и наезжает на подписи.
+    При любой неоднозначности возвращает то, что смог распарсить
+    (отсутствие клипа безопасно — поведение как раньше).
+    """
+    import re as _re
+    try:
+        stream = doc.xref_stream(page.get_contents()[0]) \
+            if len(page.get_contents()) == 1 else page.read_contents()
+        stream = stream.decode("latin-1", "replace")
+        # имена XObject → xref (Resources/XObject может быть
+        # встроенным словарём или косвенной ссылкой)
+        xobjects = {}
+        kind, val = doc.xref_get_key(page.xref, "Resources/XObject")
+        xobj_src = None
+        if kind == "xref":
+            xobj_src = doc.xref_object(int(val.split()[0]))
+        elif kind == "dict":
+            xobj_src = val
+        if xobj_src:
+            for name, xr in _re.findall(r"/(\w+)\s+(\d+)\s+\d+\s+R",
+                                        xobj_src):
+                xobjects[name] = int(xr)
+        clips = {}
+        ctm_stack = []
+        clip_stack = []
+        ctm = (1, 0, 0, 1, 0, 0)
+        cur_clip = None       # в pdf-координатах (y-up)
+        pending = []          # числа перед оператором
+        page_h = page.rect.height
+
+        def apply_ctm(m2, m1):
+            a, b, c, d, e, f = m1
+            g, h, i, j, k2, l2 = m2
+            return (g * a + h * c, g * b + h * d,
+                    i * a + j * c, i * b + j * d,
+                    k2 * a + l2 * c + e, k2 * b + l2 * d + f)
+
+        def tx(m_, x, y):
+            return (m_[0] * x + m_[2] * y + m_[4],
+                    m_[1] * x + m_[3] * y + m_[5])
+
+        for tok in _re.findall(
+                r"/\w+|[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?|[A-Za-z\*]+", stream):
+            if tok.startswith("/"):
+                pending.append(("name", tok[1:]))
+                continue
+            try:
+                pending.append(float(tok))
+                continue
+            except ValueError:
+                pass
+            op = tok
+            if op == "q":
+                ctm_stack.append(ctm)
+                clip_stack.append(cur_clip)
+            elif op == "Q":
+                if ctm_stack:
+                    ctm = ctm_stack.pop()
+                    cur_clip = clip_stack.pop()
+            elif op == "cm" and len(pending) >= 6:
+                m2 = tuple(float(v) for v in pending[-6:])
+                ctm = apply_ctm(m2, ctm)
+            elif op == "re" and len(pending) >= 4:
+                x, y, w, h = (float(v) for v in pending[-4:])
+                pending = [("rect", x, y, w, h)]
+                continue
+            elif op in ("W", "W*"):
+                r = next((v for v in reversed(pending)
+                          if isinstance(v, tuple) and v
+                          and v[0] == "rect"), None)
+                if r is not None:
+                    _, x, y, w, h = r
+                    p1 = tx(ctm, x, y)
+                    p2 = tx(ctm, x + w, y + h)
+                    rc = (min(p1[0], p2[0]), min(p1[1], p2[1]),
+                          max(p1[0], p2[0]), max(p1[1], p2[1]))
+                    if cur_clip is None:
+                        cur_clip = rc
+                    else:
+                        cur_clip = (max(cur_clip[0], rc[0]),
+                                    max(cur_clip[1], rc[1]),
+                                    min(cur_clip[2], rc[2]),
+                                    min(cur_clip[3], rc[3]))
+            elif op == "Do":
+                nm = next((v[1] for v in reversed(pending)
+                           if isinstance(v, tuple) and v[0] == "name"),
+                          None)
+                if nm and nm in xobjects and cur_clip is not None:
+                    xr = xobjects[nm]
+                    x0, y0, x1, y1 = cur_clip
+                    # pdf (y-up) → pymupdf (y-down)
+                    clips[xr] = __import__("pymupdf").Rect(
+                        x0, page_h - y1, x1, page_h - y0)
+            pending = []
+        return clips
+    except Exception:
+        return {}
+
+
+def _drawing_bbox(d):
+    """Точный bbox пути по его элементам.
+
+    d['rect'] из get_drawings бывает неверен, когда путь состоит из
+    нескольких отдельных 'l'-сегментов (считается не по всем точкам),
+    поэтому для сопоставления с get_bboxlog считаем рамку сами.
+    """
+    x0 = y0 = float("inf")
+    x1 = y1 = float("-inf")
+    for it in d["items"]:
+        if it[0] == "re":
+            pts = ((it[1].x0, it[1].y0), (it[1].x1, it[1].y1))
+        elif it[0] == "qu":
+            q = it[1]
+            pts = ((q.ul.x, q.ul.y), (q.ur.x, q.ur.y),
+                   (q.ll.x, q.ll.y), (q.lr.x, q.lr.y))
+        else:  # 'l' — 2 точки, 'c' — 4 точки
+            pts = tuple((p.x, p.y) for p in it[1:])
+        for x, y in pts:
+            x0, y0 = min(x0, x), min(y0, y)
+            x1, y1 = max(x1, x), max(y1, y)
+    if x0 > x1:
+        return tuple(d["rect"])
+    return (x0, y0, x1, y1)
+
+
+def _ordered_items(page, clips):
+    """Элементы страницы в порядке контент-стрима (z-порядок!).
+
+    Источник порядка — page.get_bboxlog() ('fill-image', 'fill-path',
+    'stroke-path', 'fill-text'...). Объекты сопоставляются записям
+    по типу и прямоугольнику; при рассогласовании — VectorFallback
+    (страница уйдёт в растр, что всегда визуально корректно).
+    Возвращает список ('image', img) / ('path', drawing) /
+    ('text', [lines]).
+    """
+    try:
+        bboxlog = page.get_bboxlog()
+    except Exception:
+        raise VectorFallback(tr("нет get_bboxlog для z-порядка"))
+
+    # очереди объектов
+    images = []
+    for info in page.get_images(full=True):
+        xref, smask = info[0], info[1]
+        for entry in page.get_image_rects(xref, transform=True):
+            rect = entry[0]
+            mat = entry[1] if len(entry) > 1 else None
+            if mat is not None and (abs(mat.b) > 1e-6 or abs(mat.c) > 1e-6):
+                raise VectorFallback(
+                    tr("повёрнутое изображение xref={xref}")
+                    .format(xref=xref))
+            images.append({"xref": xref, "smask": smask, "rect": rect,
+                           "clip": clips.get(xref), "used": False})
+    paths = [dict(d, used=False, bbox=_drawing_bbox(d))
+             for d in page.get_drawings()]
+    lines = [{"line": ln, "bbox": __import__("pymupdf").Rect(ln["bbox"]),
+              "used": False} for ln in _iter_text_lines(page)]
+
+    def rect_close(r1, r2, tol=2.0):
+        return (abs(r1[0] - r2[0]) <= tol and abs(r1[1] - r2[1]) <= tol
+                and abs(r1[2] - r2[2]) <= tol and abs(r1[3] - r2[3]) <= tol)
+
+    items = []
+    for entry in bboxlog:
+        kind = entry[0]
+        brect = entry[1]
+        if kind in ("fill-image", "stroke-image"):
+            cand = next((im for im in images if not im["used"]
+                         and rect_close(im["rect"], brect)), None)
+            if cand is None:
+                raise VectorFallback(
+                    tr("z-порядок: изображение не найдено"))
+            cand["used"] = True
+            items.append(("image", cand))
+        elif kind in ("fill-path", "stroke-path", "fill-stroke-path"):
+            want = "f" if kind != "stroke-path" else "s"
+            if kind == "stroke-path":
+                # заливка и обводка одного 'fs'-объекта приходят парой:
+                # сначала fill-path, потом stroke-path с той же рамкой.
+                # Рамка совпала с уже нарисованным 'fs' — это вторая
+                # половина той же операции, повторно не рисуем.
+                if any(d["used"] and "f" in d["type"] and "s" in d["type"]
+                       and rect_close(d["bbox"], brect, tol=10.0)
+                       for d in paths):
+                    continue
+            # берём первый неиспользованный объект нужного типа
+            # (порядок get_drawings — контентный); bbox у stroke
+            # раздут на половину ширины линии — допуск шире
+            cand = next((d for d in paths if not d["used"]
+                         and want in d["type"]
+                         and rect_close(d["bbox"], brect, tol=10.0)),
+                        None)
+            if cand is None:
+                raise VectorFallback(
+                    tr("z-порядок: векторный объект не найден"))
+            cand["used"] = True
+            items.append(("path", cand))
+        elif kind in ("fill-text", "stroke-text", "ignore-text"):
+            br = __import__("pymupdf").Rect(brect)
+            seg = []
+            for ln in lines:
+                if ln["used"]:
+                    continue
+                c = (ln["bbox"].x0 + ln["bbox"].x1) / 2, \
+                    (ln["bbox"].y0 + ln["bbox"].y1) / 2
+                if br.contains(__import__("pymupdf").Point(c)):
+                    ln["used"] = True
+                    seg.append(ln["line"])
+            if seg:
+                items.append(("text", seg))
+        # 'clip-path', 'fill-shade' и прочее пропускаем
+    # неиспользованные объекты — признак рассогласования
+    for d in paths:
+        if not d["used"]:
+            raise VectorFallback(
+                tr("z-порядок: векторный объект не сопоставлен"))
+    for im in images:
+        if not im["used"]:
+            raise VectorFallback(
+                tr("z-порядок: изображение не сопоставлено"))
+    for ln in lines:
+        if not ln["used"]:
+            visible = any(sp.get("alpha", 255) != 0
+                          for sp in ln["line"].get("spans", []))
+            if visible:
+                raise VectorFallback(
+                    tr("z-порядок: часть текста не сопоставлена"))
+    return items
+
+
 def _draw_page_vector(hdc, doc, page, page_w, page_h, fonts):
     if _has_mirrored_text(page):
         raise VectorFallback(tr("зеркальный текст (матрица с отражением)"))
     k = page_w / float(page.rect.width)
-    _draw_images(hdc, doc, page, k, page_h)
-    _draw_paths(hdc, page, k, page_h)
-    _draw_text(hdc, doc, page, k, page_h, fonts)
+    clips = _parse_image_clips(doc, page)
+    items = _ordered_items(page, clips)
+    fonts.register_page_fonts(page)
+    for kind, payload in items:
+        if kind == "image":
+            _draw_image(hdc, doc, payload["xref"], payload["smask"],
+                        payload["rect"], k, payload["clip"])
+        elif kind == "path":
+            _draw_path(hdc, payload, k)
+        else:
+            _draw_text_lines(hdc, doc, payload, k, fonts)
 
 
 def _setup_printer_dc(printer_name, paper_mm, job, devmode_base=None):

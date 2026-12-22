@@ -21,3 +21,5 @@ tests/*.ps
 *.log
 tests/book4.pdf
 tests/book3.pdf
+
+tests/book1.pdf

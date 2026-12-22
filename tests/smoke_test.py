@@ -363,6 +363,141 @@ assert win.document is None and win.page_list.count() == 0
 assert win.windowTitle() == "PDF Print Router"
 print("[ok] последняя вкладка закрыта, окно очищено")
 
+# --- векторный рендер: z-порядок, клип изображения, заливка полигона ---
+# Три регрессии: белый фон под фото затирал его; клип `re W n` фото
+# игнорировался (наезд на подпись); открытый полигон не заливался
+# (каждый сегмент рисовался отдельным субконтуром).
+from PySide6.QtPrintSupport import QPrinterInfo  # noqa: E402
+
+_PRN = QPrinterInfo.defaultPrinterName()
+
+
+def _render_page_emf(page, doc):
+    """Рендер страницы в растр через тот же EMF-путь, что и печать.
+
+    EMF создаётся с DC принтера как референсом — тогда при проигрывании
+    масштаб точный (1 pt = 96/72 px). С референсом экрана (hdc=0)
+    проигрывание искажается физическими размерами экрана.
+    """
+    from app.vector_print import (_FontCache, _setup_printer_dc,
+                                  draw_page_emf)  # noqa: E402
+    import tempfile as _tf  # noqa: E402
+    _job = PrintJob(name="emf", pages=[0], printer=_PRN,
+                    paper_mm=(210.0, 297.0))
+    _hdc, _pw, _ph, _hpr = _setup_printer_dc(_PRN, (210.0, 297.0), _job)
+    assert _hdc, "не удалось создать DC принтера для теста"
+    _fonts = _FontCache(doc, _tf.mkdtemp(prefix="smoke_fonts_"))
+    try:
+        _henf, _err = draw_page_emf(_hdc, doc, page, _pw, _ph,
+                                    (210.0, 297.0), _fonts)
+    finally:
+        from app.gdi_print import _gdi32 as _g, _winspool as _w  # noqa: E402
+        _g.DeleteDC(_hdc)
+        _w.ClosePrinter(_hpr)
+    assert _henf, f"EMF не построен: {_err}"
+    from app.print_preview import _emf_to_qimage  # noqa: E402
+    _qi = _emf_to_qimage(_henf, 210.0, 297.0, 1.0, 96.0)
+    _g.DeleteEnhMetaFile(_henf)
+    _fonts.cleanup()
+    import numpy as _np  # noqa: E402
+    from PySide6.QtGui import QImage as _QI  # noqa: E402
+    _img = _qi.convertToFormat(_QI.Format_RGB888)
+    _raw = _np.frombuffer(_img.constBits(), dtype=_np.uint8,
+                          count=_img.sizeInBytes())
+    _bpl = _img.bytesPerLine()
+    # .copy() — QImage освобождается вместе с буфером
+    return _raw.reshape(_img.height(), _bpl)[
+        :, :_img.width() * 3].reshape(_img.height(), _img.width(), 3).copy()
+
+
+if _PRN:
+    # документ: белый прямоугольник ПОД изображением (z-порядок)
+    _zdoc = pymupdf.open()
+    _zp = _zdoc.new_page(width=595, height=842)
+    _sh = _zp.new_shape()
+    _sh.draw_rect(pymupdf.Rect(100, 100, 300, 300))
+    _sh.finish(fill=(1, 1, 1))
+    _sh.commit()
+    _red = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 8, 8))
+    _red.clear_with(30)
+    for _x in range(8):
+        for _y in range(8):
+            _red.set_pixel(_x, _y, (220, 30, 30))
+    _zp.insert_image(pymupdf.Rect(100, 100, 300, 300), pixmap=_red)
+    _arr = _render_page_emf(_zp, _zdoc)
+    # 96 dpi → 1,333 px/pt; центр картинки (200pt, 200pt) → (267, 267)
+    _px = _arr[267, 267]
+    assert _px[0] > 150 and _px[1] < 100, \
+        f"z-порядок: фото залито фоном ({_px})"
+    print("[ok] z-порядок: фон под изображением его не затирает")
+
+    # клип изображения: нижняя половина кадра скрыта `re W n`
+    _xr = _zp.get_images(full=True)[0][0]
+    _kind, _val = _zdoc.xref_get_key(_zp.xref, "Resources/XObject")
+    if _kind == "xref":
+        _val = _zdoc.xref_object(int(_val.split()[0]))
+    import re as _re  # noqa: E402
+    _name = next(n for n, x in _re.findall(
+        r"/(\w+)\s+(\d+)\s+\d+\s+R", _val) if int(x) == _xr)
+    _cx = _zp.get_contents()[0]
+    _zdoc.update_stream(
+        _cx, (f"q 100 100 200 100 re W n "
+              f"q 200 0 0 200 100 100 cm /{_name} Do Q Q").encode())
+    _zp = _zdoc.reload_page(_zp)  # сброс кэша контента
+    _arr = _render_page_emf(_zp, _zdoc)
+    # образ в y-down координатах страницы: x 100–300, y 542–742;
+    # клип оставляет y 642–742 (нижнюю часть)
+    _in = _arr[933, 267]    # (200pt, 700pt) — внутри клипа
+    _out = _arr[773, 267]   # (200pt, 580pt) — выше клипа
+    assert _in[0] > 150 and _in[1] < 100, f"клип: внутри нет фото ({_in})"
+    assert _out.min() > 230, f"клип: снаружи фото видно ({_out})"
+    print("[ok] клип изображения (re W n) применяется")
+    _zdoc.close()
+
+    # заливка открытого полигона-«стрелки» (непрерывные сегменты)
+    _adoc = pymupdf.open()
+    _ap = _adoc.new_page(width=595, height=842)
+    _sh = _ap.new_shape()
+    _pts = [(100, 100), (200, 100), (200, 90), (230, 115), (200, 140),
+            (200, 130), (100, 130), (100, 100)]
+    for _i in range(len(_pts) - 1):
+        _sh.draw_line(pymupdf.Point(_pts[_i]), pymupdf.Point(_pts[_i + 1]))
+    _sh.finish(fill=(0.85, 0.1, 0.1), color=None)
+    _sh.commit()
+    _arr = _render_page_emf(_ap, _adoc)
+    _px = _arr[153, 153]  # (115pt, 115pt) — внутри тела стрелки
+    assert _px[0] > 150 and _px[1] < 100, \
+        f"заливка полигона не сработала ({_px})"
+    print("[ok] открытый полигон заливается (стрелка)")
+    _adoc.close()
+
+    # многосегментный путь из отдельных 'l'-сегментов и пара
+    # одинаковых 'fs'-операций (регрессия book3, лист 12:
+    # rect из get_drawings неверен для такого пути, а stroke-запись
+    # «близнеца» поглощала его до его fill-записи)
+    _bdoc = pymupdf.open()
+    _bp = _bdoc.new_page(width=595, height=842)
+    _sh = _bp.new_shape()
+    _sh.draw_line(pymupdf.Point(100, 200), pymupdf.Point(100, 600))
+    _sh.draw_line(pymupdf.Point(150, 150), pymupdf.Point(150, 620))
+    _sh.finish(color=(0, 0, 0), width=2)
+    _sh.commit()
+    for _ in range(2):
+        _sh = _bp.new_shape()
+        _sh.draw_rect(pymupdf.Rect(300, 300, 340, 340))
+        _sh.finish(fill=(0.2, 0.2, 0.8), color=(0, 0, 0), width=1)
+        _sh.commit()
+    _arr = _render_page_emf(_bp, _bdoc)
+    _px = _arr[427, 427]  # центр квадрата (320 pt, 320 pt)
+    assert _px[2] > 120 and _px[0] < 120, \
+        f"fs-близнецы не отрисованы ({_px})"
+    _px = _arr[533, 133]  # (100 pt, 400 pt) — вертикальная линия
+    assert _px.max() < 100, f"линия не напечатана ({_px})"
+    _bdoc.close()
+    print("[ok] многосегментный путь и fs-близнецы сопоставляются")
+else:
+    print("[skip] векторный рендер: нет принтера по умолчанию")
+
 # --- привью печати: окно строится, EMF-рендер не белый ---
 if TEST_PDF:
     from PySide6.QtPrintSupport import QPrinterInfo  # noqa: E402
